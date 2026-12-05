@@ -1,5 +1,5 @@
 /* Offline support: precache the whole site + fonts, serve from cache, refresh in background. */
-const CACHE = 'tuget-v2';
+const CACHE = 'tuget-v3';
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon.svg',
   'data/vocab.js', 'data/lessons.js', 'data/mock1.js', 'data/mock2.js', 'data/mock3.js'
@@ -9,7 +9,7 @@ const FONT_CSS = 'https://fonts.googleapis.com/css2?family=Mali:wght@400;600;700
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const c = await caches.open(CACHE);
-    await c.addAll(FILES);
+    await c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))); // bypass HTTP cache so we never store stale files
     try { // fonts are optional: the site falls back to system fonts
       const r = await fetch(FONT_CSS);
       if (r.ok) {
@@ -39,7 +39,7 @@ self.addEventListener('fetch', e => {
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
     const hit = await c.match(req, { ignoreSearch: !font });
-    const net = fetch(req).then(r => { if (r && r.ok) c.put(req, r.clone()); return r; }).catch(() => null);
+    const net = fetch(font ? req : new Request(req.url, { cache: 'no-cache' })).then(r => { if (r && r.ok) c.put(req, r.clone()); return r; }).catch(() => null);
     if (hit) { e.waitUntil(net); return hit; }
     const r = await net;
     if (r) return r;
