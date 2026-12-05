@@ -423,7 +423,49 @@ function listen() {
     queue = mode === 'vocab' ? vocabQueue(set === 'weak' ? deckFrom('weak') : setWords(+set), withEx, host) : lessonQueue(LESSONS.find(l => l.id === lid) || LESSONS[0], host);
     pos = 0;
   }
-  function stop() { playing = false; clearTimeout(timer); if (hasTTS) speechSynthesis.cancel(); keepAwake(false); }
+  /* --- AI narration (pre-made mp3 files) --- */
+  let au = null, auFile = null, auURL = null, aiAt = 0;
+  const AUD = window.AUDIO;
+  const aiEntry = () => S.ai !== false && AUD ? (mode === 'vocab' ? AUD.sets[String(set)] : AUD.lessons[lid]) : null;
+  const RATE = { '0.7': 0.85, '0.9': 1, '1.05': 1.15 };
+  function curMark(e, t) { let k = 0; for (let i = 0; i < e.m.length; i++) if (e.m[i][0] <= t + 0.05) k = i; return k; }
+  async function playAI(e) {
+    playing = true; keepAwake(true); draw(true);
+    const now = $('#now'); if (now) now.textContent = 'กำลังโหลดเสียง…';
+    try {
+      if (auFile !== e.f) {
+        if (au) au.pause(); if (auURL) URL.revokeObjectURL(auURL);
+        auURL = await audioURL(e.f); auFile = e.f; au = new Audio(auURL); aiAt = 0;
+      }
+    } catch (err) { playing = false; draw(true); if (now) now.textContent = 'โหลดเสียงไม่ได้ (ยังไม่ได้โหลดไว้ตอนมีเน็ต) · ใช้เสียงในเครื่องแทน'; S.ai = false; return; }
+    if (!playing) return;
+    au.playbackRate = RATE[String(S.rate)] || 1; au.preservesPitch = true;
+    au.currentTime = aiAt; let last = -1;
+    au.ontimeupdate = () => {
+      aiAt = au.currentTime; const k = curMark(e, aiAt);
+      if (k !== last) { last = k; const n = $('#now'); if (n) n.textContent = e.m[k][1]; const key = e.m[k][2]; if (typeof key === 'number') { S.words[key] = S.words[key] || { l: 0 }; S.words[key].heard = (S.words[key].heard || 0) + 1; } }
+      const pr = $('#lpos'); if (pr) pr.style.width = pct(aiAt, e.d) + '%';
+    };
+    au.onended = () => { aiAt = 0; if (mode === 'vocab' && ++rounds < 3) { au.currentTime = 0; au.play(); } else { stop(); save(); draw(true); } };
+    try { await au.play(); } catch (err) { stop(); draw(true); }
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: mode === 'vocab' ? `ศัพท์ชุด ${+set + 1}` : (LESSONS.find(l => l.id === lid) || {}).title, artist: 'TU-GET ติวด่วน' });
+      navigator.mediaSession.setActionHandler('play', () => play());
+      navigator.mediaSession.setActionHandler('pause', () => { stop(); draw(true); });
+      navigator.mediaSession.setActionHandler('nexttrack', () => aiJump(1));
+      navigator.mediaSession.setActionHandler('previoustrack', () => aiJump(-1));
+    }
+  }
+  function aiJump(d) {
+    const e = aiEntry(); if (!e) return;
+    const t = au ? au.currentTime : aiAt; const k = curMark(e, t);
+    let i = k + (d > 0 ? 1 : (t - e.m[k][0] > 1.5 ? 0 : -1));
+    while (i > 0 && i < e.m.length && e.m[i][2] == null) i += d > 0 ? 1 : -1;
+    i = Math.max(0, Math.min(e.m.length - 1, i));
+    aiAt = e.m[i][0]; if (au) au.currentTime = aiAt;
+    const n = $('#now'); if (n) n.textContent = e.m[i][1];
+  }
+  function stop() { playing = false; clearTimeout(timer); if (hasTTS) speechSynthesis.cancel(); if (au) { aiAt = au.currentTime; au.pause(); } keepAwake(false); }
   function step() {
     if (!playing) return;
     if (pos >= queue.length) {
@@ -435,21 +477,23 @@ function listen() {
     if (!it.en && !thVoice) { pos++; timer = setTimeout(step, 150); return; } // no Thai voice: skip Thai parts
     const u = new SpeechSynthesisUtterance(it.t);
     const P = S.pitch || 1.1;
-    if (it.en) { u.lang = 'en-US'; if (voice) u.voice = voice; u.rate = it.slow ? Math.min(S.rate, 0.75) : S.rate; u.pitch = P; }
+    if (it.en) { u.lang = 'en-US'; if (voice) u.voice = voice; u.rate = it.slow ? Math.min(S.rate, 0.65) : S.rate * 0.92; u.pitch = P; }
     else { u.lang = 'th-TH'; u.voice = thVoice; u.rate = (S.thRate || 1) * (it.host ? 1.05 : 1); u.pitch = it.host ? Math.min(2, P + 0.1) : P; }
     let done = false;
     const next = () => { if (done) return; done = true; if (it.wid != null) { S.words[it.wid] = S.words[it.wid] || { l: 0 }; S.words[it.wid].heard = (S.words[it.wid].heard || 0) + 1; } pos++; timer = setTimeout(step, it.gap || 400); };
     u.onend = next; u.onerror = next;
     speechSynthesis.speak(u);
   }
-  function play() { if (!hasTTS) return; if (pos >= queue.length) pos = 0; playing = true; rounds = 0; keepAwake(true); speechSynthesis.cancel(); step(); draw(true); }
+  function play() { const e = aiEntry(); if (e) { rounds = 0; return playAI(e); } if (!hasTTS) return; if (pos >= queue.length) pos = 0; playing = true; rounds = 0; keepAwake(true); speechSynthesis.cancel(); step(); draw(true); }
   function draw(keep) {
     if (keep) { const b = $('#pp'); if (b) b.innerHTML = playing ? '⏸ หยุดชั่วคราว' : '▶️ เริ่มฟัง'; return; }
     const setOpts = []; for (let i = 0; i < setsCount(); i++) setOpts.push(`<option value="${i}" ${String(set) === String(i) ? 'selected' : ''}>ชุด ${i + 1} (คำที่ ${i * SET + 1}-${Math.min(VOCAB.length, i * SET + SET)})</option>`);
     const weakN = deckFrom('weak').length;
     app.innerHTML = `<h1>โหมดฟัง 🎧</h1>
       <p class="sub">สำหรับคนเมารถ/เมาเครื่อง: กดเริ่มแล้ว<b>หลับตาฟัง</b>ได้เลย ไม่ต้องมองจอ ระบบอ่านต่อไปเองเรื่อย ๆ</p>
-      ${!hasTTS ? '<div class="card trap">เบราว์เซอร์นี้ไม่มีเสียงอ่าน ลองเปิดด้วย Chrome หรือ Safari</div>' : !thVoice ? '<div class="card trap">เครื่องนี้ยังไม่มีเสียงภาษาไทย จะอ่านเฉพาะภาษาอังกฤษ (โหมดศัพท์ยังใช้ได้) · วิธีเพิ่ม: iPhone → ตั้งค่า > การช่วยการเข้าถึง > เนื้อหาที่พูด > เสียง > ไทย / Android → ตั้งค่า > ภาษา > เอาต์พุตการอ่านออกเสียง > ดาวน์โหลดภาษาไทย</div>' : ''}
+      ${AUD ? `<div class="card t-mint"><div class="row between"><label class="row" style="gap:8px"><input type="checkbox" id="ai" ${S.ai !== false ? 'checked' : ''} style="width:20px;height:20px"> <b>🤖 ใช้เสียง AI เหมือนคนจริง</b></label><button class="btn small" id="dl">⬇️ โหลดเสียงไว้ฟังออฟไลน์</button></div>
+        <small class="muted" id="dlst">มีเสียง AI สำหรับศัพท์ชุด 1-${Object.keys(AUD.sets).length} (${Object.keys(AUD.sets).length * SET} คำแรก) และบทเรียนทุกบท · ชุดอื่นใช้เสียงในเครื่องแทน</small></div>` : ''}
+      ${aiEntry() ? '' : !hasTTS ? '<div class="card trap">เบราว์เซอร์นี้ไม่มีเสียงอ่าน ลองเปิดด้วย Chrome หรือ Safari</div>' : !thVoice ?'<div class="card trap">เครื่องนี้ยังไม่มีเสียงภาษาไทย จะอ่านเฉพาะภาษาอังกฤษ (โหมดศัพท์ยังใช้ได้) · วิธีเพิ่ม: iPhone → ตั้งค่า > การช่วยการเข้าถึง > เนื้อหาที่พูด > เสียง > ไทย / Android → ตั้งค่า > ภาษา > เอาต์พุตการอ่านออกเสียง > ดาวน์โหลดภาษาไทย</div>' : ''}
       <div class="card">
         <div class="seg" style="margin-bottom:12px"><button data-m="vocab" class="${mode === 'vocab' ? 'on' : ''}">🔤 ฟังศัพท์</button><button data-m="lesson" class="${mode === 'lesson' ? 'on' : ''}">📘 ฟังบทเรียน</button></div>
         ${mode === 'vocab' ? `<select id="lset" style="width:100%">${weakN ? `<option value="weak" ${set === 'weak' ? 'selected' : ''}>😵 คำที่ยังจำไม่แม่น (${weakN})</option>` : ''}${setOpts.join('')}</select>
@@ -485,9 +529,9 @@ function listen() {
         <li>ช่วงเครื่องขึ้น-ลง หรือตกหลุมอากาศ หยุดพักไปก่อน</li>
         <li>ทดสอบก่อนขึ้นเครื่อง: เปิดโหมดเครื่องบิน แล้วลองกดฟังดูว่าเสียงยังออก</li>
         <li>เรื่องยาแก้เมา ถามเภสัชกรก่อนเดินทางนะ</li></ul></div>`;
-    $$('[data-m]').forEach(b => b.onclick = () => { stop(); mode = S.lmode = b.dataset.m; save(); build(); draw(); });
-    const ls = $('#lset'); if (ls) ls.onchange = e => { stop(); set = S.lset = e.target.value; save(); build(); draw(); };
-    const ll = $('#llid'); if (ll) ll.onchange = e => { stop(); lid = S.llid = e.target.value; save(); build(); draw(); };
+    $$('[data-m]').forEach(b => b.onclick = () => { stop(); aiAt = 0; mode = S.lmode = b.dataset.m; save(); build(); draw(); });
+    const ls = $('#lset'); if (ls) ls.onchange = e => { stop(); aiAt = 0; set = S.lset = e.target.value; save(); build(); draw(); };
+    const ll = $('#llid'); if (ll) ll.onchange = e => { stop(); aiAt = 0; lid = S.llid = e.target.value; save(); build(); draw(); };
     const lx = $('#lex'); if (lx) lx.onchange = e => { withEx = S.lex = e.target.checked; save(); const p = pos; build(); pos = Math.min(p, queue.length - 1); };
     $('#pp').onclick = () => { if (playing) { stop(); draw(true); } else play(); };
     const jump = d => {
@@ -500,7 +544,9 @@ function listen() {
       } else pos = Math.max(0, Math.min(queue.length - 1, pos + d * 4));
       if (was) play(); else { const s = $('#now'); if (s && queue[pos]) s.textContent = queue[pos].show; }
     };
-    $('#back10').onclick = () => jump(-1); $('#fwd10').onclick = () => jump(1);
+    $('#back10').onclick = () => aiEntry() ? aiJump(-1) : jump(-1); $('#fwd10').onclick = () => aiEntry() ? aiJump(1) : jump(1);
+    const aib = $('#ai'); if (aib) aib.onchange = e => { stop(); S.ai = e.target.checked; save(); draw(); };
+    const dl = $('#dl'); if (dl) { audioStatus().then(([n, t]) => { if (n === t) { dl.textContent = '✅ โหลดเสียงครบแล้ว'; dl.disabled = true; } }); dl.onclick = () => downloadAudio(dl, $('#dlst')); }
     $$('[data-rate]').forEach(b => b.onclick = () => { S.rate = +b.dataset.rate; save(); $$('[data-rate]').forEach(x => x.classList.toggle('on', x === b)); });
     $$('[data-pitch]').forEach(b => b.onclick = () => { S.pitch = +b.dataset.pitch; save(); $$('[data-pitch]').forEach(x => x.classList.toggle('on', x === b)); tryVoice(); });
     const nm = s => s.replace(/^⭐ /, '');
@@ -521,7 +567,31 @@ function listen() {
   if (hasTTS && !thVoice) setTimeout(() => { pickVoice(); if (thVoice && !playing) draw(); }, 800);
   const onVoices = () => { pickVoice(); if (!playing) draw(); };
   if (hasTTS) speechSynthesis.addEventListener('voiceschanged', onVoices);
-  cleanup = () => { stop(); save(); if (hasTTS) speechSynthesis.removeEventListener('voiceschanged', onVoices); };
+  cleanup = () => { stop(); save(); if (auURL) URL.revokeObjectURL(auURL); if (hasTTS) speechSynthesis.removeEventListener('voiceschanged', onVoices); };
+}
+/* audio files are kept in their own cache so app updates never delete them */
+const ACACHE = 'tuget-audio';
+const audioFiles = () => window.AUDIO ? [...Object.values(AUDIO.sets), ...Object.values(AUDIO.lessons)].map(e => e.f) : [];
+async function audioURL(f) {
+  let r = null, c = null;
+  try { c = await caches.open(ACACHE); r = await c.match(f); } catch (e) {}
+  if (!r) { r = await fetch(f); if (!r.ok) throw new Error('fetch'); if (c) try { await c.put(f, r.clone()); } catch (e) {} }
+  return URL.createObjectURL(await r.blob()); // blob URL: plays offline on iPhone too (no range requests)
+}
+async function audioStatus() {
+  try { const c = await caches.open(ACACHE); const ks = new Set((await c.keys()).map(r => new URL(r.url).pathname.split('/audio/')[1])); const fs = audioFiles(); return [fs.filter(f => ks.has(f.split('audio/')[1])).length, fs.length]; } catch (e) { return [0, 1]; }
+}
+async function downloadAudio(btn, st) {
+  const fs = audioFiles(); let n = 0, fail = 0;
+  btn.disabled = true;
+  let c; try { c = await caches.open(ACACHE); } catch (e) { st.textContent = 'เบราว์เซอร์นี้เก็บไฟล์ออฟไลน์ไม่ได้'; return; }
+  for (const f of fs) {
+    try { if (!(await c.match(f))) { const r = await fetch(f); if (!r.ok) throw 0; await c.put(f, r); } n++; } catch (e) { fail++; }
+    btn.textContent = `⏳ ${n + fail}/${fs.length}`;
+  }
+  btn.textContent = fail ? `⚠️ โหลดไม่ครบ (${fail}) ลองใหม่` : '✅ โหลดเสียงครบแล้ว';
+  btn.disabled = !fail;
+  st.textContent = fail ? 'เน็ตหลุดระหว่างโหลด กดอีกครั้งเพื่อโหลดต่อ' : 'เสียง AI ทั้งหมดอยู่ในเครื่องแล้ว ฟังบนเครื่องบินได้เลย ✈️';
 }
 
 /* ---------- vocab hub ---------- */
