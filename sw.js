@@ -1,5 +1,5 @@
-/* Offline support: precache the whole site + fonts, serve from cache, refresh in background. */
-const CACHE = 'tuget-v5';
+﻿/* Offline support: precache the whole site + fonts, serve from cache, refresh in background. */
+const CACHE = 'tuget-v6';
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon.svg',
   'data/vocab.js', 'data/lessons.js', 'data/mock1.js', 'data/mock2.js', 'data/mock3.js'

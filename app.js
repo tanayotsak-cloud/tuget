@@ -71,15 +71,30 @@ function errParts(q) { const out = []; String(q).replace(/\{([ABCD])\|(.+?)\}/g,
 
 /* ---------- speech ---------- */
 let voice = null, thVoice = null;
+const NATURAL = /Natural|Neural|Premium|Enhanced|Siri|Online|Wavenet|Studio/i;
+function voiceScore(v, lang) {
+  let s = 0;
+  if (NATURAL.test(v.name)) s += 60;                       // neural / premium voices sound most human
+  if (/Google/i.test(v.name)) s += 25;
+  if (lang === 'en') {
+    if (/en[-_]US/i.test(v.lang)) s += 15;
+    if (/Ava|Jenny|Aria|Ana|Emma|Michelle|Samantha|Zoe|Nicky|Allison|Zira|Libby|Sonia|Female/i.test(v.name)) s += 12; // bright, friendly voices
+  } else if (/Premwadee|Kanya|Narisa/i.test(v.name)) s += 12;
+  if (/Compact|eSpeak/i.test(v.name)) s -= 40;
+  if (v.localService) s += 3;
+  return s;
+}
+function voicesFor(lang) {
+  if (!('speechSynthesis' in window)) return [];
+  const re = lang === 'en' ? /^en[-_]/i : /^th/i;
+  const off = !navigator.onLine;
+  return speechSynthesis.getVoices().filter(v => re.test(v.lang) && (!off || v.localService)).sort((a, b) => voiceScore(b, lang) - voiceScore(a, lang));
+}
 function pickVoice() {
   if (!('speechSynthesis' in window)) return;
-  const all = speechSynthesis.getVoices();
-  const vs = all.filter(v => /^en[-_]/i.test(v.lang));
-  const off = !navigator.onLine;
-  const us = vs.filter(v => /en[-_]US/i.test(v.lang) && (!off || v.localService));
-  voice = us.find(v => /Google|Samantha|Aria|Jenny|Natural/i.test(v.name)) || us[0] || vs.find(v => v.localService) || vs[0] || null;
-  const th = all.filter(v => /^th/i.test(v.lang));
-  thVoice = th.find(v => v.localService) || th[0] || null;
+  const en = voicesFor('en'), th = voicesFor('th');
+  voice = en.find(v => v.name === S.enVoice) || en[0] || null;
+  thVoice = th.find(v => v.name === S.thVoice) || th[0] || null;
 }
 window.addEventListener('online', pickVoice); window.addEventListener('offline', pickVoice);
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
@@ -87,7 +102,7 @@ function speak(text, rate) {
   if (!('speechSynthesis' in window)) { toast('เครื่องนี้ไม่รองรับเสียงอ่าน'); return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(cleanWord(text));
-  u.lang = 'en-US'; u.rate = rate || S.rate; if (voice) u.voice = voice;
+  u.lang = 'en-US'; u.rate = rate || S.rate; u.pitch = S.pitch || 1.1; if (voice) u.voice = voice;
   speechSynthesis.speak(u);
 }
 document.addEventListener('click', e => {
@@ -352,24 +367,44 @@ function htmlLines(html) {
   d.querySelectorAll('.trap').forEach(b => b.prepend('ระวังกับดัก: '));
   return d.textContent.split('\n').map(s => s.trim()).filter(Boolean);
 }
-function lessonQueue(l) {
-  const q = [{ t: 'บทเรียน: ' + l.title, en: false, show: l.title, gap: 900 }];
+function lessonQueue(l, host) {
+  const q = [{ t: (host ? any(HOST.lessonHi) + ' ' : 'บทเรียน: ') + l.title, en: false, show: l.title, gap: 900 }];
   l.steps.forEach((s, i) => {
     q.push({ t: `ขั้นที่ ${i + 1}. ${s.h}`, en: false, show: s.h, gap: 700 });
     htmlLines(s.html).forEach(line => splitLang(line).forEach((c, k, arr) => q.push(Object.assign(c, { show: line, gap: k === arr.length - 1 ? 650 : 250 }))));
   });
-  q.push({ t: 'จบบทนี้แล้ว เก่งมาก', en: false, show: '🎉', gap: 1200 });
+  q.push({ t: host ? any(HOST.lessonBye) : 'จบบทนี้แล้ว', en: false, show: '🎉', gap: 1200 });
   return q;
 }
-function vocabQueue(ws, withEx) {
+/* a friendly "host" voice between words, like a kids' study cartoon */
+const HOST = {
+  hi: ['สวัสดีจ้า! มาฟังศัพท์กันเถอะ หลับตาสบาย ๆ แล้วฟังตามนะ', 'เย้! ได้เวลาฟังศัพท์แล้ว ทำตัวสบาย ๆ แล้วไปกันเลย', 'พร้อมยัง? วันนี้ฟังศัพท์ชุดนี้กัน ไม่ต้องมองจอเลยนะ'],
+  next: ['คำต่อไป', 'ต่อเลย', 'คำนี้นะ', 'มาดูคำนี้กัน', 'ถัดไปจ้า'],
+  hot: ['คำนี้ออกสอบบ่อยมากเลยนะ', 'คำนี้สำคัญ จำไว้ให้ดี', 'อันนี้เจอในข้อสอบบ่อย'],
+  rep: ['พูดตามนะ', 'ลองพูดตามในใจ', 'อีกครั้งนะ'],
+  ex: ['ลองฟังในประโยค', 'ตัวอย่างเช่น', 'ใช้แบบนี้'],
+  cheer: ['เก่งมาก! ไปต่อกัน', 'สุดยอด ฟังมาครึ่งทางแล้ว', 'ดีมากเลย หายใจลึก ๆ แล้วไปต่อ', 'เยี่ยม! อีกนิดเดียว'],
+  bye: ['จบชุดนี้แล้ว เก่งมาก! พักสายตาสักหน่อยนะ', 'เย้ จบแล้ว! ภูมิใจในตัวเองด้วยนะ'],
+  lessonHi: ['มาเรียนเรื่องนี้กันนะ', 'บทนี้ไม่ยาก ฟังสบาย ๆ'],
+  lessonBye: ['จบบทนี้แล้ว เก่งมากเลย!', 'เย้ จบบทแล้ว ไว้ลองทำแบบทดสอบท้ายบทนะ'],
+};
+const any = a => a[Math.floor(Math.random() * a.length)];
+function vocabQueue(ws, withEx, host) {
   const q = [];
+  if (host) q.push({ t: any(HOST.hi), en: false, show: '🐣 ' + ws.length + ' คำ', gap: 700, host: true });
   ws.forEach((w, i) => {
     const show = `${w.w} — ${shortTh(w.th)}`;
-    q.push({ t: cleanWord(w.w), en: true, show, gap: 500, wid: w.id, n: i });
-    q.push({ t: shortTh(w.th), en: false, show, gap: 400 });
-    q.push({ t: cleanWord(w.w), en: true, show, gap: withEx && w.ex ? 400 : 1300, slow: true });
-    if (withEx && w.ex) q.push({ t: w.ex, en: true, show: show + '\n' + w.ex, gap: 1400 });
+    if (host && i) q.push({ t: i % 7 === 0 ? any(HOST.cheer) : w.p === 1 && i % 3 === 1 ? any(HOST.hot) : any(HOST.next), en: false, show, gap: 250, host: true, wid: w.id });
+    q.push({ t: cleanWord(w.w), en: true, show, gap: 450, wid: host && i ? undefined : w.id, word: w.id });
+    q.push({ t: shortTh(w.th), en: false, show, gap: 450 });
+    if (host) q.push({ t: any(HOST.rep), en: false, show, gap: 200, host: true });
+    q.push({ t: cleanWord(w.w), en: true, show, gap: withEx && w.ex ? 500 : 1200, slow: true });
+    if (withEx && w.ex) {
+      if (host && i % 2 === 0) q.push({ t: any(HOST.ex), en: false, show, gap: 150, host: true });
+      q.push({ t: w.ex, en: true, show: show + '\n' + w.ex, gap: 1200 });
+    }
   });
+  if (host) q.push({ t: any(HOST.bye), en: false, show: '🎉', gap: 800, host: true });
   return q;
 }
 let wakeLock = null;
@@ -384,7 +419,8 @@ function listen() {
   let mode = S.lmode || 'vocab', set = S.lset != null ? S.lset : nextSet(), lid = S.llid || (LESSONS[0] && LESSONS[0].id);
   let withEx = S.lex !== false, queue = [], pos = 0, playing = false, timer = null, rounds = 0;
   function build() {
-    queue = mode === 'vocab' ? vocabQueue(set === 'weak' ? deckFrom('weak') : setWords(+set), withEx) : lessonQueue(LESSONS.find(l => l.id === lid) || LESSONS[0]);
+    const host = S.host !== false;
+    queue = mode === 'vocab' ? vocabQueue(set === 'weak' ? deckFrom('weak') : setWords(+set), withEx, host) : lessonQueue(LESSONS.find(l => l.id === lid) || LESSONS[0], host);
     pos = 0;
   }
   function stop() { playing = false; clearTimeout(timer); if (hasTTS) speechSynthesis.cancel(); keepAwake(false); }
@@ -398,8 +434,9 @@ function listen() {
     const pr = $('#lpos'); if (pr) pr.style.width = pct(pos, queue.length) + '%';
     if (!it.en && !thVoice) { pos++; timer = setTimeout(step, 150); return; } // no Thai voice: skip Thai parts
     const u = new SpeechSynthesisUtterance(it.t);
-    if (it.en) { u.lang = 'en-US'; if (voice) u.voice = voice; u.rate = it.slow ? Math.min(S.rate, 0.75) : S.rate; }
-    else { u.lang = 'th-TH'; u.voice = thVoice; u.rate = S.thRate || 1; }
+    const P = S.pitch || 1.1;
+    if (it.en) { u.lang = 'en-US'; if (voice) u.voice = voice; u.rate = it.slow ? Math.min(S.rate, 0.75) : S.rate; u.pitch = P; }
+    else { u.lang = 'th-TH'; u.voice = thVoice; u.rate = (S.thRate || 1) * (it.host ? 1.05 : 1); u.pitch = it.host ? Math.min(2, P + 0.1) : P; }
     let done = false;
     const next = () => { if (done) return; done = true; if (it.wid != null) { S.words[it.wid] = S.words[it.wid] || { l: 0 }; S.words[it.wid].heard = (S.words[it.wid].heard || 0) + 1; } pos++; timer = setTimeout(step, it.gap || 400); };
     u.onend = next; u.onerror = next;
@@ -427,6 +464,20 @@ function listen() {
         <div class="row mt" style="justify-content:center"><button class="btn" id="pp" style="font-size:1.25em;padding:14px 30px">▶️ เริ่มฟัง</button></div>
         <div class="row mt" style="justify-content:center;gap:8px"><button class="btn ghost small" id="back10">⏮ ย้อน</button><button class="btn ghost small" id="fwd10">ข้าม ⏭</button></div>
         <div class="row mt" style="justify-content:center;gap:8px"><span class="muted">ความเร็ว</span><span class="seg">${[['0.7', 'ช้า'], ['0.9', 'ปกติ'], ['1.05', 'เร็ว']].map(([v, n]) => `<button data-rate="${v}" class="${String(S.rate) === v ? 'on' : ''}">${n}</button>`).join('')}</span></div>
+        <div class="row mt" style="justify-content:center;gap:8px"><span class="muted">โทนเสียง</span><span class="seg">${[['1', 'ปกติ'], ['1.1', 'สดใส'], ['1.3', 'การ์ตูน']].map(([v, n]) => `<button data-pitch="${v}" class="${String(S.pitch || 1.1) === v ? 'on' : ''}">${n}</button>`).join('')}</span></div>
+      </div>
+      <div class="card mt"><b>🎙️ เลือกเสียง</b> <small class="muted">⭐ = เสียงธรรมชาติแบบ AI</small>
+        <div class="grid g2 mt">
+          <label>เสียงไทย<select id="thv" style="width:100%">${voicesFor('th').map(v => `<option ${thVoice && v.name === thVoice.name ? 'selected' : ''}>${NATURAL.test(v.name) ? '⭐ ' : ''}${esc(v.name)}</option>`).join('') || '<option>ไม่มี</option>'}</select></label>
+          <label>เสียงอังกฤษ<select id="env" style="width:100%">${voicesFor('en').map(v => `<option ${voice && v.name === voice.name ? 'selected' : ''}>${NATURAL.test(v.name) ? '⭐ ' : ''}${esc(v.name)}</option>`).join('') || '<option>ไม่มี</option>'}</select></label>
+        </div>
+        <div class="row mt between"><label class="row" style="gap:8px"><input type="checkbox" id="host" ${S.host !== false ? 'checked' : ''}> มีพิธีกรชวนคุย (เชียร์ + บอกคำสำคัญ)</label><button class="btn ghost small" id="tryv">🔊 ลองฟัง</button></div>
+        <details class="mt"><summary class="muted">อยากได้เสียงเหมือนคนจริงมากขึ้น (ฟรี + ใช้ออฟไลน์ได้)</summary>
+          <ul style="padding-left:20px;margin:6px 0">
+          <li><b>iPhone/iPad:</b> ตั้งค่า → การช่วยการเข้าถึง → เนื้อหาที่พูด → เสียง → ไทย → ดาวน์โหลด <b>Kanya (คุณภาพสูง)</b> · อังกฤษ → ดาวน์โหลด <b>Ava (พรีเมียม)</b> หรือเสียง Siri แล้วกลับมาเลือกที่นี่</li>
+          <li><b>Android:</b> ตั้งค่า → ระบบ → ภาษา → เอาต์พุตการอ่านออกเสียง → เครื่องมือของ Google → ติดตั้งข้อมูลเสียง ไทย และ English (US) แบบคุณภาพสูง</li>
+          <li><b>คอม Windows:</b> เปิดเว็บนี้ด้วย <b>Microsoft Edge</b> จะมีเสียง ⭐ Natural (Premwadee, Ava, Jenny) ที่เป็นธรรมชาติมาก แต่ต้องต่อเน็ต</li>
+          <li>เสียงที่ต้องใช้เน็ตจะถูกซ่อนอัตโนมัติตอนออฟไลน์ แล้วสลับไปใช้เสียงในเครื่องแทน</li></ul></details>
       </div>
       <div class="card mt"><b>ทริคกันเมาเครื่อง ✈️</b><ul style="margin:6px 0 0;padding-left:20px">
         <li>ฟังพร้อมหลับตา หรือมองไกล ๆ ออกนอกหน้าต่าง ดีกว่าจ้องจอ</li>
@@ -451,11 +502,26 @@ function listen() {
     };
     $('#back10').onclick = () => jump(-1); $('#fwd10').onclick = () => jump(1);
     $$('[data-rate]').forEach(b => b.onclick = () => { S.rate = +b.dataset.rate; save(); $$('[data-rate]').forEach(x => x.classList.toggle('on', x === b)); });
+    $$('[data-pitch]').forEach(b => b.onclick = () => { S.pitch = +b.dataset.pitch; save(); $$('[data-pitch]').forEach(x => x.classList.toggle('on', x === b)); tryVoice(); });
+    const nm = s => s.replace(/^⭐ /, '');
+    $('#thv').onchange = e => { S.thVoice = nm(e.target.value); save(); pickVoice(); tryVoice(); };
+    $('#env').onchange = e => { S.enVoice = nm(e.target.value); save(); pickVoice(); tryVoice(); };
+    $('#host').onchange = e => { S.host = e.target.checked; save(); stop(); build(); draw(true); };
+    $('#tryv').onclick = tryVoice;
     draw(true);
+  }
+  function tryVoice() {
+    if (!hasTTS) return; stop(); draw(true);
+    const P = S.pitch || 1.1;
+    const a = new SpeechSynthesisUtterance('สวัสดีจ้า คำนี้แปลว่า บรรเทา'); a.lang = 'th-TH'; a.voice = thVoice; a.pitch = P;
+    const b = new SpeechSynthesisUtterance('alleviate. The new road will alleviate traffic.'); b.lang = 'en-US'; if (voice) b.voice = voice; b.pitch = P; b.rate = S.rate;
+    if (thVoice) speechSynthesis.speak(a); speechSynthesis.speak(b);
   }
   build(); draw();
   if (hasTTS && !thVoice) setTimeout(() => { pickVoice(); if (thVoice && !playing) draw(); }, 800);
-  cleanup = () => { stop(); save(); };
+  const onVoices = () => { pickVoice(); if (!playing) draw(); };
+  if (hasTTS) speechSynthesis.addEventListener('voiceschanged', onVoices);
+  cleanup = () => { stop(); save(); if (hasTTS) speechSynthesis.removeEventListener('voiceschanged', onVoices); };
 }
 
 /* ---------- vocab hub ---------- */
