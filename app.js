@@ -70,12 +70,18 @@ function fmtQ(t) {
 function errParts(q) { const out = []; String(q).replace(/\{([ABCD])\|(.+?)\}/g, (m, k, x) => out.push(x)); return out; }
 
 /* ---------- speech ---------- */
-let voice = null;
+let voice = null, thVoice = null;
 function pickVoice() {
   if (!('speechSynthesis' in window)) return;
-  const vs = speechSynthesis.getVoices().filter(v => /^en[-_]/i.test(v.lang));
-  voice = vs.find(v => /en[-_]US/i.test(v.lang) && /Google|Samantha|Aria|Jenny|Natural/i.test(v.name)) || vs.find(v => /en[-_]US/i.test(v.lang)) || vs[0] || null;
+  const all = speechSynthesis.getVoices();
+  const vs = all.filter(v => /^en[-_]/i.test(v.lang));
+  const off = !navigator.onLine;
+  const us = vs.filter(v => /en[-_]US/i.test(v.lang) && (!off || v.localService));
+  voice = us.find(v => /Google|Samantha|Aria|Jenny|Natural/i.test(v.name)) || us[0] || vs.find(v => v.localService) || vs[0] || null;
+  const th = all.filter(v => /^th/i.test(v.lang));
+  thVoice = th.find(v => v.localService) || th[0] || null;
 }
+window.addEventListener('online', pickVoice); window.addEventListener('offline', pickVoice);
 if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
 function speak(text, rate) {
   if (!('speechSynthesis' in window)) { toast('เครื่องนี้ไม่รองรับเสียงอ่าน'); return; }
@@ -164,7 +170,7 @@ function route() {
   const r = parts[0] || '';
   $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === (r === 'lesson' ? 'learn' : r === 'game' || r === 'words' ? 'vocab' : r === 'take' || r === 'result' ? 'mock' : r || 'home')));
   app.classList.remove('wide');
-  const views = { '': home, learn, lesson, read, vocab, words, game, mock, take, result, review };
+  const views = { '': home, learn, lesson, read, listen, vocab, words, game, mock, take, result, review };
   window.scrollTo(0, 0);
   (views[r] || home)(...parts.slice(1));
 }
@@ -202,7 +208,10 @@ function home() {
     <a class="tile t-lav" href="#/review"><span class="em">🔁</span><b>ทวนข้อที่ผิด</b><small>${wrongN ? wrongN + ' ข้อรอทวนอยู่' : 'ยังไม่มีข้อผิด'}</small></a>
   </div>
   <div class="card mt offline" id="offst">${offlineHTML()}</div>
-  <a class="tile t-sun mt" href="#/read" style="margin-top:12px"><span class="em">✈️</span><b>โหมดอ่าน (อ่านบนเครื่องบินได้)</b><small>รวมทุกบทเป็นหน้าเดียว เลื่อนอ่านยาว ๆ ตัวใหญ่ สีถนอมสายตา ไม่มีอะไรขยับ</small></a>
+  <div class="grid g2" style="margin-top:12px">
+    <a class="tile t-mint" href="#/listen"><span class="em">🎧</span><b>โหมดฟัง (เมาเครื่องใช้อันนี้)</b><small>หลับตาฟังศัพท์และบทเรียน ไม่ต้องมองจอ</small></a>
+    <a class="tile t-sun" href="#/read"><span class="em">📖</span><b>โหมดอ่าน</b><small>รวมทุกบทเป็นหน้าเดียว ตัวใหญ่ สีถนอมสายตา ไม่มีอะไรขยับ</small></a>
+  </div>
   <h2>ตั้งค่า</h2>
   <div class="card">
     <div class="row between"><span>ตัวอักษร / สีพื้น</span><span class="row" style="gap:6px">${prefBar()}</span></div>
@@ -291,7 +300,7 @@ function read() {
   const units = [];
   LESSONS.forEach(l => { let u = units.find(x => x.name === l.unit); if (!u) units.push(u = { name: l.unit, ls: [] }); u.ls.push(l); });
   const top = VOCAB.slice(0, 300);
-  app.innerHTML = `<div class="rbar">${prefBar()}<button class="btn ghost small" id="totoc">สารบัญ</button></div>
+  app.innerHTML = `<div class="rbar">${prefBar()}<button class="btn ghost small" id="totoc">สารบัญ</button><a class="btn ghost small" href="#/listen">🎧 ฟังแทน</a></div>
   <article class="reader">
     <h1 style="margin-top:14px">โหมดอ่าน ✈️</h1>
     <p class="muted">อ่านต่อเนื่องได้ทั้งเล่ม ไม่ต้องกดทีละขั้น ใช้ได้แม้ไม่มีเน็ต · ระบบจำตำแหน่งที่อ่านค้างไว้ให้ · อยากทำแบบทดสอบ ค่อยกลับไปที่หน้า "บทเรียน"</p>
@@ -309,6 +318,144 @@ function read() {
   let h; const onScroll = () => { clearTimeout(h); h = setTimeout(() => { S.readY = Math.round(scrollY); save(); }, 400); };
   window.addEventListener('scroll', onScroll, { passive: true });
   cleanup = () => window.removeEventListener('scroll', onScroll);
+}
+
+/* ---------- listen mode: eyes closed, for motion sickness ---------- */
+const isEn = s => /[A-Za-z]/.test(s) && !/[฀-๿]/.test(s);
+function splitLang(text) {
+  // split a mixed Thai/English line into [{t, en}] runs, then cut long runs to < 180 chars
+  const out = [];
+  const clean = String(text).replace(/[\u{1F300}-\u{1FAFF}☀-➿→←⇒✓✗•·★☆|*_]/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return out;
+  const re = /[A-Za-z][A-Za-z0-9 ,.'’"?!;:()\-–\/%&+=]*/g;
+  let last = 0, m;
+  const push = (t, en) => {
+    t = t.trim(); if (!t || !/[A-Za-z฀-๿0-9]/.test(t)) return;
+    while (t.length > 180) { let cut = t.lastIndexOf(' ', 180); if (cut < 60) cut = 180; out.push({ t: t.slice(0, cut), en }); t = t.slice(cut).trim(); }
+    if (t) out.push({ t, en });
+  };
+  while ((m = re.exec(clean))) {
+    const seg = m[0].replace(/[\s,(–-]+$/, '');
+    if (!/[A-Za-z]{2,}|^[A-D]$/.test(seg)) continue;
+    push(clean.slice(last, m.index), false); push(seg, true); last = m.index + seg.length;
+  }
+  push(clean.slice(last), false);
+  // merge tiny English bits ("V1", "S") into the Thai around them
+  return out.reduce((a, c) => { const p = a[a.length - 1]; if (p && c.en && c.t.length < 4 && !p.en) p.t += ' ' + c.t; else a.push(c); return a; }, []);
+}
+function htmlLines(html) {
+  const d = document.createElement('div'); d.innerHTML = html;
+  d.querySelectorAll('br').forEach(b => b.replaceWith('\n'));
+  d.querySelectorAll('p,li,div,h1,h2,h3,tr,small').forEach(b => b.append('\n'));
+  d.querySelectorAll('td,th').forEach(b => b.append(' , '));
+  d.querySelectorAll('.tip').forEach(b => b.prepend('ทางลัด: '));
+  d.querySelectorAll('.trap').forEach(b => b.prepend('ระวังกับดัก: '));
+  return d.textContent.split('\n').map(s => s.trim()).filter(Boolean);
+}
+function lessonQueue(l) {
+  const q = [{ t: 'บทเรียน: ' + l.title, en: false, show: l.title, gap: 900 }];
+  l.steps.forEach((s, i) => {
+    q.push({ t: `ขั้นที่ ${i + 1}. ${s.h}`, en: false, show: s.h, gap: 700 });
+    htmlLines(s.html).forEach(line => splitLang(line).forEach((c, k, arr) => q.push(Object.assign(c, { show: line, gap: k === arr.length - 1 ? 650 : 250 }))));
+  });
+  q.push({ t: 'จบบทนี้แล้ว เก่งมาก', en: false, show: '🎉', gap: 1200 });
+  return q;
+}
+function vocabQueue(ws, withEx) {
+  const q = [];
+  ws.forEach((w, i) => {
+    const show = `${w.w} — ${shortTh(w.th)}`;
+    q.push({ t: cleanWord(w.w), en: true, show, gap: 500, wid: w.id, n: i });
+    q.push({ t: shortTh(w.th), en: false, show, gap: 400 });
+    q.push({ t: cleanWord(w.w), en: true, show, gap: withEx && w.ex ? 400 : 1300, slow: true });
+    if (withEx && w.ex) q.push({ t: w.ex, en: true, show: show + '\n' + w.ex, gap: 1400 });
+  });
+  return q;
+}
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) {}
+}
+function listen() {
+  const hasTTS = 'speechSynthesis' in window;
+  let mode = S.lmode || 'vocab', set = S.lset != null ? S.lset : nextSet(), lid = S.llid || (LESSONS[0] && LESSONS[0].id);
+  let withEx = S.lex !== false, queue = [], pos = 0, playing = false, timer = null, rounds = 0;
+  function build() {
+    queue = mode === 'vocab' ? vocabQueue(set === 'weak' ? deckFrom('weak') : setWords(+set), withEx) : lessonQueue(LESSONS.find(l => l.id === lid) || LESSONS[0]);
+    pos = 0;
+  }
+  function stop() { playing = false; clearTimeout(timer); if (hasTTS) speechSynthesis.cancel(); keepAwake(false); }
+  function step() {
+    if (!playing) return;
+    if (pos >= queue.length) {
+      if (mode === 'vocab' && S.lloop !== false && ++rounds < 3) { pos = 0; } else { stop(); draw(); return; }
+    }
+    const it = queue[pos];
+    const show = $('#now'); if (show) show.textContent = it.show;
+    const pr = $('#lpos'); if (pr) pr.style.width = pct(pos, queue.length) + '%';
+    if (!it.en && !thVoice) { pos++; timer = setTimeout(step, 150); return; } // no Thai voice: skip Thai parts
+    const u = new SpeechSynthesisUtterance(it.t);
+    if (it.en) { u.lang = 'en-US'; if (voice) u.voice = voice; u.rate = it.slow ? Math.min(S.rate, 0.75) : S.rate; }
+    else { u.lang = 'th-TH'; u.voice = thVoice; u.rate = S.thRate || 1; }
+    let done = false;
+    const next = () => { if (done) return; done = true; if (it.wid != null) { S.words[it.wid] = S.words[it.wid] || { l: 0 }; S.words[it.wid].heard = (S.words[it.wid].heard || 0) + 1; } pos++; timer = setTimeout(step, it.gap || 400); };
+    u.onend = next; u.onerror = next;
+    speechSynthesis.speak(u);
+  }
+  function play() { if (!hasTTS) return; if (pos >= queue.length) pos = 0; playing = true; rounds = 0; keepAwake(true); speechSynthesis.cancel(); step(); draw(true); }
+  function draw(keep) {
+    if (keep) { const b = $('#pp'); if (b) b.innerHTML = playing ? '⏸ หยุดชั่วคราว' : '▶️ เริ่มฟัง'; return; }
+    const setOpts = []; for (let i = 0; i < setsCount(); i++) setOpts.push(`<option value="${i}" ${String(set) === String(i) ? 'selected' : ''}>ชุด ${i + 1} (คำที่ ${i * SET + 1}-${Math.min(VOCAB.length, i * SET + SET)})</option>`);
+    const weakN = deckFrom('weak').length;
+    app.innerHTML = `<h1>โหมดฟัง 🎧</h1>
+      <p class="sub">สำหรับคนเมารถ/เมาเครื่อง: กดเริ่มแล้ว<b>หลับตาฟัง</b>ได้เลย ไม่ต้องมองจอ ระบบอ่านต่อไปเองเรื่อย ๆ</p>
+      ${!hasTTS ? '<div class="card trap">เบราว์เซอร์นี้ไม่มีเสียงอ่าน ลองเปิดด้วย Chrome หรือ Safari</div>' : !thVoice ? '<div class="card trap">เครื่องนี้ยังไม่มีเสียงภาษาไทย จะอ่านเฉพาะภาษาอังกฤษ (โหมดศัพท์ยังใช้ได้) · วิธีเพิ่ม: iPhone → ตั้งค่า > การช่วยการเข้าถึง > เนื้อหาที่พูด > เสียง > ไทย / Android → ตั้งค่า > ภาษา > เอาต์พุตการอ่านออกเสียง > ดาวน์โหลดภาษาไทย</div>' : ''}
+      <div class="card">
+        <div class="seg" style="margin-bottom:12px"><button data-m="vocab" class="${mode === 'vocab' ? 'on' : ''}">🔤 ฟังศัพท์</button><button data-m="lesson" class="${mode === 'lesson' ? 'on' : ''}">📘 ฟังบทเรียน</button></div>
+        ${mode === 'vocab' ? `<select id="lset" style="width:100%">${weakN ? `<option value="weak" ${set === 'weak' ? 'selected' : ''}>😵 คำที่ยังจำไม่แม่น (${weakN})</option>` : ''}${setOpts.join('')}</select>
+          <p class="muted" style="margin:8px 0 0;font-size:.9em">อ่านแบบ: คำอังกฤษ → ความหมายไทย → คำอังกฤษช้า ๆ ให้พูดตามในใจ · วนซ้ำ 3 รอบ</p>
+          <label class="row mt" style="gap:8px"><input type="checkbox" id="lex" ${withEx ? 'checked' : ''}> อ่านประโยคตัวอย่างด้วย</label>`
+        : `<select id="llid" style="width:100%">${LESSONS.map((l, i) => `<option value="${l.id}" ${l.id === lid ? 'selected' : ''}>${i + 1}. ${esc(l.title)}</option>`).join('')}</select>
+          <p class="muted" style="margin:8px 0 0;font-size:.9em">อ่านเนื้อหาบทเรียนทั้งบท ภาษาไทยเสียงไทย ตัวอย่างอังกฤษเสียงอังกฤษ</p>`}
+      </div>
+      <div class="card mt center" style="padding:22px">
+        <div id="now" style="min-height:3.4em;font-size:1.25em;white-space:pre-line;font-family:Nunito,Mali">${playing ? '' : 'พร้อมแล้ว'}</div>
+        <div class="bar mt"><i id="lpos" style="width:0%"></i></div>
+        <div class="row mt" style="justify-content:center"><button class="btn" id="pp" style="font-size:1.25em;padding:14px 30px">▶️ เริ่มฟัง</button></div>
+        <div class="row mt" style="justify-content:center;gap:8px"><button class="btn ghost small" id="back10">⏮ ย้อน</button><button class="btn ghost small" id="fwd10">ข้าม ⏭</button></div>
+        <div class="row mt" style="justify-content:center;gap:8px"><span class="muted">ความเร็ว</span><span class="seg">${[['0.7', 'ช้า'], ['0.9', 'ปกติ'], ['1.05', 'เร็ว']].map(([v, n]) => `<button data-rate="${v}" class="${String(S.rate) === v ? 'on' : ''}">${n}</button>`).join('')}</span></div>
+      </div>
+      <div class="card mt"><b>ทริคกันเมาเครื่อง ✈️</b><ul style="margin:6px 0 0;padding-left:20px">
+        <li>ฟังพร้อมหลับตา หรือมองไกล ๆ ออกนอกหน้าต่าง ดีกว่าจ้องจอ</li>
+        <li>ปรับจอให้มืดลง ใส่หูฟัง แล้ววางมือถือไว้บนตัก</li>
+        <li>ช่วงเครื่องขึ้น-ลง หรือตกหลุมอากาศ หยุดพักไปก่อน</li>
+        <li>ทดสอบก่อนขึ้นเครื่อง: เปิดโหมดเครื่องบิน แล้วลองกดฟังดูว่าเสียงยังออก</li>
+        <li>เรื่องยาแก้เมา ถามเภสัชกรก่อนเดินทางนะ</li></ul></div>`;
+    $$('[data-m]').forEach(b => b.onclick = () => { stop(); mode = S.lmode = b.dataset.m; save(); build(); draw(); });
+    const ls = $('#lset'); if (ls) ls.onchange = e => { stop(); set = S.lset = e.target.value; save(); build(); draw(); };
+    const ll = $('#llid'); if (ll) ll.onchange = e => { stop(); lid = S.llid = e.target.value; save(); build(); draw(); };
+    const lx = $('#lex'); if (lx) lx.onchange = e => { withEx = S.lex = e.target.checked; save(); const p = pos; build(); pos = Math.min(p, queue.length - 1); };
+    $('#pp').onclick = () => { if (playing) { stop(); draw(true); } else play(); };
+    const jump = d => {
+      const was = playing; stop();
+      if (mode === 'vocab') {
+        let i = pos; while (i > 0 && queue[i] && queue[i].wid == null) i--; // start of current word
+        i += d > 0 ? 1 : (i === pos ? -1 : 0);
+        while (i > 0 && i < queue.length && queue[i].wid == null) i += d > 0 ? 1 : -1;
+        pos = Math.max(0, Math.min(queue.length - 1, i));
+      } else pos = Math.max(0, Math.min(queue.length - 1, pos + d * 4));
+      if (was) play(); else { const s = $('#now'); if (s && queue[pos]) s.textContent = queue[pos].show; }
+    };
+    $('#back10').onclick = () => jump(-1); $('#fwd10').onclick = () => jump(1);
+    $$('[data-rate]').forEach(b => b.onclick = () => { S.rate = +b.dataset.rate; save(); $$('[data-rate]').forEach(x => x.classList.toggle('on', x === b)); });
+    draw(true);
+  }
+  build(); draw();
+  if (hasTTS && !thVoice) setTimeout(() => { pickVoice(); if (thVoice && !playing) draw(); }, 800);
+  cleanup = () => { stop(); save(); };
 }
 
 /* ---------- vocab hub ---------- */
