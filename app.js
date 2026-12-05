@@ -20,6 +20,35 @@ function load() {
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
 load();
+function applyPrefs() {
+  const d = document.documentElement;
+  d.dataset.theme = S.theme || 'sepia';
+  d.style.setProperty('--fs', (S.fs || 17) + 'px');
+  d.classList.toggle('calm', S.calm !== false);
+  const bg = getComputedStyle(d).getPropertyValue('--bg').trim();
+  const m = document.querySelector('meta[name="theme-color"]'); if (m && bg) m.content = bg;
+}
+applyPrefs();
+const THEMES = [['sepia', 'ถนอมสายตา'], ['light', 'สว่าง'], ['dark', 'มืด']];
+function prefBar() {
+  return `<span class="seg"><button data-fs="-1" aria-label="ตัวเล็กลง">ก−</button><button data-fs="1" aria-label="ตัวใหญ่ขึ้น" style="font-size:18px">ก+</button></span>
+    <span class="seg">${THEMES.map(([k, n]) => `<button data-th="${k}" class="${(S.theme || 'sepia') === k ? 'on' : ''}">${n}</button>`).join('')}</span>`;
+}
+function bindPrefs(redraw) {
+  $$('[data-fs]').forEach(b => b.onclick = () => { S.fs = Math.max(14, Math.min(26, (S.fs || 17) + 2 * +b.dataset.fs)); save(); applyPrefs(); });
+  $$('[data-th]').forEach(b => b.onclick = () => { S.theme = b.dataset.th; save(); applyPrefs(); $$('[data-th]').forEach(x => x.classList.toggle('on', x === b)); if (redraw) redraw(); });
+}
+/* offline */
+let offlineReady = false;
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+    offlineReady = true; const el = $('#offst'); if (el) el.innerHTML = offlineHTML();
+  }).catch(() => {});
+}
+function offlineHTML() {
+  return offlineReady ? '✅ <span><b>พร้อมใช้ออฟไลน์แล้ว</b><br><small class="muted">ปิดเน็ต/โหมดเครื่องบินก็เปิดเว็บนี้ได้ ทุกบทเรียน ศัพท์ และข้อสอบอยู่ในเครื่องแล้ว</small></span>'
+    : '⏳ <span><b>กำลังเตรียมโหมดออฟไลน์…</b><br><small class="muted">เปิดหน้านี้ตอนมีเน็ตไว้สักครั้ง แล้วรอให้ขึ้น ✅</small></span>';
+}
 function today() { return new Date().toISOString().slice(0, 10); }
 function bump(k, n = 1) { const d = today(); S.day[d] = S.day[d] || {}; S.day[d][k] = (S.day[d][k] || 0) + n; }
 
@@ -135,9 +164,9 @@ function route() {
   const r = parts[0] || '';
   $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === (r === 'lesson' ? 'learn' : r === 'game' || r === 'words' ? 'vocab' : r === 'take' || r === 'result' ? 'mock' : r || 'home')));
   app.classList.remove('wide');
-  const views = { '': home, learn, lesson, vocab, words, game, mock, take, result, review };
-  (views[r] || home)(...parts.slice(1));
+  const views = { '': home, learn, lesson, read, vocab, words, game, mock, take, result, review };
   window.scrollTo(0, 0);
+  (views[r] || home)(...parts.slice(1));
 }
 window.addEventListener('hashchange', route);
 
@@ -172,15 +201,21 @@ function home() {
     <a class="tile t-sun" href="#/mock"><span class="em">📝</span><b>ข้อสอบจำลอง ${MOCKS.length} ชุด</b><small>100 ข้อ 3 ชั่วโมง เหมือนสนามจริง มีเฉลยละเอียด</small></a>
     <a class="tile t-lav" href="#/review"><span class="em">🔁</span><b>ทวนข้อที่ผิด</b><small>${wrongN ? wrongN + ' ข้อรอทวนอยู่' : 'ยังไม่มีข้อผิด'}</small></a>
   </div>
+  <div class="card mt offline" id="offst">${offlineHTML()}</div>
+  <a class="tile t-sun mt" href="#/read" style="margin-top:12px"><span class="em">✈️</span><b>โหมดอ่าน (อ่านบนเครื่องบินได้)</b><small>รวมทุกบทเป็นหน้าเดียว เลื่อนอ่านยาว ๆ ตัวใหญ่ สีถนอมสายตา ไม่มีอะไรขยับ</small></a>
   <h2>ตั้งค่า</h2>
   <div class="card">
-    <div class="row between"><span>ความเร็วเสียงอ่าน</span>
+    <div class="row between"><span>ตัวอักษร / สีพื้น</span><span class="row" style="gap:6px">${prefBar()}</span></div>
+    <div class="row between mt"><span>ปิดภาพเคลื่อนไหว (ลดอาการเวียนหัว)</span><input type="checkbox" id="calm" ${S.calm !== false ? 'checked' : ''} style="width:22px;height:22px"></div>
+    <div class="row between mt"><span>ความเร็วเสียงอ่าน</span>
       <select id="rate"><option value="0.7">ช้า</option><option value="0.9">ปกติ</option><option value="1.05">เร็ว</option></select>
       <button class="btn small ghost" data-say="Welcome to the TU-GET practice site">🔊 ทดสอบเสียง</button></div>
     <div class="row between mt"><small class="muted">ความคืบหน้าบันทึกในเบราว์เซอร์เครื่องนี้</small><button class="btn small ghost" id="reset">ล้างความคืบหน้า</button></div>
   </div>`;
   const rs = $('#rate'); rs.value = String(S.rate); if (!rs.value) rs.value = '0.9';
   rs.onchange = () => { S.rate = +rs.value; save(); };
+  bindPrefs();
+  $('#calm').onchange = e => { S.calm = e.target.checked; save(); applyPrefs(); };
   $('#reset').onclick = () => { if (confirm('ล้างความคืบหน้าทั้งหมด? ย้อนกลับไม่ได้')) { try { localStorage.removeItem(KEY); } catch (e) {} load(); route(); } };
 }
 
@@ -249,6 +284,31 @@ function lesson(id, mode) {
     dq();
   }
   draw();
+}
+
+/* ---------- reading mode: every lesson on one long, calm page ---------- */
+function read() {
+  const units = [];
+  LESSONS.forEach(l => { let u = units.find(x => x.name === l.unit); if (!u) units.push(u = { name: l.unit, ls: [] }); u.ls.push(l); });
+  const top = VOCAB.slice(0, 300);
+  app.innerHTML = `<div class="rbar">${prefBar()}<button class="btn ghost small" id="totoc">สารบัญ</button></div>
+  <article class="reader">
+    <h1 style="margin-top:14px">โหมดอ่าน ✈️</h1>
+    <p class="muted">อ่านต่อเนื่องได้ทั้งเล่ม ไม่ต้องกดทีละขั้น ใช้ได้แม้ไม่มีเน็ต · ระบบจำตำแหน่งที่อ่านค้างไว้ให้ · อยากทำแบบทดสอบ ค่อยกลับไปที่หน้า "บทเรียน"</p>
+    <div class="card"><b>สารบัญ</b><nav class="toc" id="toc">${units.map(u => `<div class="secttl">${esc(u.name)}</div>` + u.ls.map(l => `<a href="#" data-jump="rd-${l.id}">${esc(l.title)} <small>· ${l.mins || 10} นาที</small></a>`).join('')).join('')}
+      <div class="secttl">ท้ายเล่ม</div><a href="#" data-jump="rd-vocab">ศัพท์ที่น่าจะออก 300 คำแรก</a></nav></div>
+    ${units.map(u => `<div class="unit-h">— ${esc(u.name)} —</div>` + u.ls.map(l => `<section id="rd-${l.id}"><h2>${esc(l.title)}</h2>${l.steps.map((s, i) => `<h3>${i + 1}. ${esc(s.h)}</h3>${s.html}`).join('')}</section>`).join('')).join('')}
+    <section id="rd-vocab"><h2>ศัพท์ที่น่าจะออก 300 คำแรก</h2><p class="muted">แตะคำเพื่อฟังเสียง (ถ้าเครื่องมีเสียงภาษาอังกฤษในตัว ใช้ได้แม้ออฟไลน์)</p>
+      <table class="vt">${top.map((w, i) => `<tr><td><span class="say">${esc(w.w)}</span></td><td>${esc(w.th)} <small class="muted">${esc(w.pos)}</small></td></tr>`).join('')}</table></section>
+    <p class="center muted mt">จบเล่ม 🎉 เก่งมาก</p>
+  </article>`;
+  bindPrefs();
+  $$('[data-jump]').forEach(a => a.onclick = e => { e.preventDefault(); const t = document.getElementById(a.dataset.jump); if (t) window.scrollTo(0, t.getBoundingClientRect().top + scrollY - 110); });
+  $('#totoc').onclick = () => window.scrollTo(0, $('#toc').getBoundingClientRect().top + scrollY - 120);
+  if (S.readY) setTimeout(() => window.scrollTo(0, S.readY), 0);
+  let h; const onScroll = () => { clearTimeout(h); h = setTimeout(() => { S.readY = Math.round(scrollY); save(); }, 400); };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  cleanup = () => window.removeEventListener('scroll', onScroll);
 }
 
 /* ---------- vocab hub ---------- */

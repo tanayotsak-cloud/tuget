@@ -1,0 +1,10 @@
+{
+  "name": "TU-GET ติวด่วน",
+  "short_name": "TU-GET",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fbf4e6",
+  "theme_color": "#fbf4e6",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

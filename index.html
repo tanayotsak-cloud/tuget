@@ -5,7 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TU-GET ติวด่วน</title>
 <meta name="description" content="ติว TU-GET แบบเร่งด่วน: บทเรียนทีละขั้น เกมคำศัพท์ และข้อสอบจำลอง">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐣</text></svg>">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.svg">
+<meta name="theme-color" content="#fbf4e6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<script>try{var p=JSON.parse(localStorage.getItem('tuget-progress-v1')||'{}');var d=document.documentElement;d.dataset.theme=p.theme||'sepia';d.style.setProperty('--fs',(p.fs||17)+'px');if(p.calm!==false)d.classList.add('calm');}catch(e){document.documentElement.dataset.theme='sepia';document.documentElement.classList.add('calm');}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Mali:wght@400;600;700&family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">
@@ -17,6 +22,7 @@
   <nav class="nav">
     <a href="#/" data-nav="home">หน้าแรก</a>
     <a href="#/learn" data-nav="learn">บทเรียน</a>
+    <a href="#/read" data-nav="read">โหมดอ่าน</a>
     <a href="#/vocab" data-nav="vocab">คำศัพท์</a>
     <a href="#/mock" data-nav="mock">ข้อสอบจำลอง</a>
     <a href="#/review" data-nav="review">ทวนข้อผิด</a>
@@ -26,6 +32,7 @@
 <nav class="tabbar">
   <a href="#/" data-nav="home"><span>🏠</span>หน้าแรก</a>
   <a href="#/learn" data-nav="learn"><span>📘</span>บทเรียน</a>
+  <a href="#/read" data-nav="read"><span>📖</span>อ่าน</a>
   <a href="#/vocab" data-nav="vocab"><span>🃏</span>ศัพท์</a>
   <a href="#/mock" data-nav="mock"><span>📝</span>ข้อสอบ</a>
   <a href="#/review" data-nav="review"><span>🔁</span>ทวน</a>
