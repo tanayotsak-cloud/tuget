@@ -1,0 +1,592 @@
+/* TU-GET ติวด่วน — single-page app (no build step) */
+(function () {
+'use strict';
+
+const VOCAB = window.VOCAB || [];
+const LESSONS = (window.LESSONS || []).flat();
+const MOCKS = window.MOCKS || [];
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+const app = $('#app');
+const L = 'ABCD';
+
+/* ---------- storage ---------- */
+const KEY = 'tuget-progress-v1';
+let S;
+function load() {
+  try { S = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { S = {}; }
+  S.lessons = S.lessons || {}; S.words = S.words || {}; S.mocks = S.mocks || {};
+  S.wrong = S.wrong || {}; S.rate = S.rate || 0.9; S.day = S.day || {};
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+load();
+function today() { return new Date().toISOString().slice(0, 10); }
+function bump(k, n = 1) { const d = today(); S.day[d] = S.day[d] || {}; S.day[d][k] = (S.day[d][k] || 0) + n; }
+
+/* ---------- utils ---------- */
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const pick = (a, n) => shuffle(a).slice(0, n);
+const pct = (a, b) => b ? Math.round(a * 100 / b) : 0;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1600); }
+const shortTh = th => String(th).split(/[;；]/)[0].trim();
+const cleanWord = w => String(w).replace(/\s*\(.*?\)\s*/g, ' ').replace(/\//g, ' or ').trim();
+function fmtQ(t) {
+  return esc(t)
+    .replace(/\{([ABCD])\|(.+?)\}/g, (m, k, x) => `<u class="ul" data-l="${k}">${x}<sub>${k}</sub></u>`)
+    .replace(/\*\*(.+?)\*\*/g, '<b class="hl">$1</b>')
+    .replace(/_{3,}/g, '<span class="gap">_____</span>')
+    .replace(/\n/g, '<br>');
+}
+function errParts(q) { const out = []; String(q).replace(/\{([ABCD])\|(.+?)\}/g, (m, k, x) => out.push(x)); return out; }
+
+/* ---------- speech ---------- */
+let voice = null;
+function pickVoice() {
+  if (!('speechSynthesis' in window)) return;
+  const vs = speechSynthesis.getVoices().filter(v => /^en[-_]/i.test(v.lang));
+  voice = vs.find(v => /en[-_]US/i.test(v.lang) && /Google|Samantha|Aria|Jenny|Natural/i.test(v.name)) || vs.find(v => /en[-_]US/i.test(v.lang)) || vs[0] || null;
+}
+if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+function speak(text, rate) {
+  if (!('speechSynthesis' in window)) { toast('เครื่องนี้ไม่รองรับเสียงอ่าน'); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(cleanWord(text));
+  u.lang = 'en-US'; u.rate = rate || S.rate; if (voice) u.voice = voice;
+  speechSynthesis.speak(u);
+}
+document.addEventListener('click', e => {
+  const s = e.target.closest('[data-say]');
+  if (s) { e.stopPropagation(); speak(s.dataset.say); return; }
+  const sp = e.target.closest('.say');
+  if (sp) speak(sp.textContent);
+});
+
+/* ---------- vocab progress ---------- */
+const wlv = id => (S.words[id] && S.words[id].l) || 0;
+function setW(id, ok) {
+  const w = S.words[id] || { l: 0 };
+  w.l = ok ? Math.min(3, w.l + 1) : 0; w.t = Date.now(); if (!ok) w.miss = (w.miss || 0) + 1;
+  S.words[id] = w; bump(ok ? 'wordOk' : 'wordBad'); save();
+}
+const learnedCount = () => Object.values(S.words).filter(w => w.l >= 2).length;
+const SET = 20;
+const setsCount = () => Math.ceil(VOCAB.length / SET);
+const setWords = i => VOCAB.slice(i * SET, i * SET + SET);
+function deckFrom(key) {
+  if (key === 'weak') return VOCAB.filter(w => S.words[w.id] && S.words[w.id].l < 2);
+  if (key === 'p1') return pick(VOCAB.filter(w => w.p === 1).slice(0, 300), 20);
+  if (key === 'mix') return pick(VOCAB.slice(0, (Math.max(1, nextSet()) + 1) * SET), 20);
+  return setWords(+key);
+}
+function nextSet() { for (let i = 0; i < setsCount(); i++) if (setWords(i).some(w => wlv(w.id) < 2)) return i; return 0; }
+function distract(word, field, n = 3) {
+  const near = VOCAB.slice(Math.max(0, word.id - 60), word.id + 60).filter(w => w.id !== word.id && w[field] !== word[field]);
+  const same = near.filter(w => w.pos && word.pos && w.pos[0] === word.pos[0]);
+  const pool = same.length >= n ? same : near;
+  const out = []; const seen = new Set([shortTh(word.th), word.w.toLowerCase()]);
+  for (const w of shuffle(pool)) { const k = field === 'th' ? shortTh(w.th) : w.w.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(w); } if (out.length === n) break; }
+  return out;
+}
+
+/* ---------- wrong-answer bank ---------- */
+function markWrong(key, isWrong) { if (isWrong) S.wrong[key] = Date.now(); else delete S.wrong[key]; save(); }
+function qByKey(key) {
+  const p = key.split(':');
+  if (p[0] === 'L') { const l = LESSONS.find(x => x.id === p[1]); return l && l.quiz[+p[2]] && { q: l.quiz[+p[2]], from: 'บทเรียน: ' + l.title }; }
+  if (p[0] === 'M') { const m = flatMock(p[1]); const it = m && m.items[+p[2]]; return it && { q: it.q, from: m.mock.title + ' ข้อ ' + (+p[2] + 1), ctx: it }; }
+  return null;
+}
+
+/* ---------- question renderer ---------- */
+function qHTML(q, st) {
+  // st: {picked, reveal, num}
+  const isErr = q.type === 'error' || /\{A\|/.test(q.q || '');
+  let stem = q.q ? fmtQ(q.q) : '';
+  if (isErr && st.picked != null) {
+    stem = stem.replace(/<u class="ul" data-l="([ABCD])">/g, (m, k) => {
+      const i = L.indexOf(k); let c = '';
+      if (st.reveal) { if (i === q.ans) c = ' right'; else if (i === st.picked) c = ' wrong'; } else if (i === st.picked) c = ' pickd';
+      return `<u class="ul${c}" data-l="${k}">`;
+    });
+  }
+  const opts = isErr ? errParts(q.q) : (q.opts || []);
+  const ob = opts.map((o, i) => {
+    let c = '';
+    if (st.reveal) { if (i === q.ans) c = ' right'; else if (i === st.picked) c = ' wrong'; }
+    else if (i === st.picked) c = ' sel';
+    return `<button class="opt${c}" data-opt="${i}" ${st.reveal ? 'disabled' : ''}><span class="k">${L[i]}</span><span>${isErr ? esc(o) : fmtQ(o)}</span></button>`;
+  }).join('');
+  let exp = '';
+  if (st.reveal) {
+    const ok = st.picked === q.ans;
+    exp = (st.picked != null ? `<div class="fb ${ok ? 'ok' : 'no'}">${ok ? '✓ ถูกต้อง เก่งมาก!' : '✗ ยังไม่ถูก คำตอบคือ ' + L[q.ans]}</div>` : `<div class="fb no">ไม่ได้ตอบ · คำตอบคือ ${L[q.ans]}</div>`) +
+      `<div class="exp">${isErr && q.fix ? `<b>แก้เป็น:</b> <span style="font-family:Nunito">${esc(q.fix)}</span><br>` : ''}${esc(q.exp || '')}</div>`;
+  }
+  return `<div class="q">${st.num ? `<b>${st.num}.</b> ` : ''}${isErr ? '<small class="muted">หาส่วนที่ผิด</small><br>' : ''}${stem}</div><div class="opts">${ob}</div>${exp}`;
+}
+
+/* ---------- router ---------- */
+let cleanup = null;
+function route() {
+  if (cleanup) { cleanup(); cleanup = null; }
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  const parts = (location.hash.replace(/^#\/?/, '') || '').split('/');
+  const r = parts[0] || '';
+  $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === (r === 'lesson' ? 'learn' : r === 'game' || r === 'words' ? 'vocab' : r === 'take' || r === 'result' ? 'mock' : r || 'home')));
+  app.classList.remove('wide');
+  const views = { '': home, learn, lesson, vocab, words, game, mock, take, result, review };
+  (views[r] || home)(...parts.slice(1));
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', route);
+
+/* ---------- home ---------- */
+function home() {
+  const done = LESSONS.filter(l => S.lessons[l.id] && S.lessons[l.id].done).length;
+  const next = LESSONS.find(l => !(S.lessons[l.id] && S.lessons[l.id].done));
+  const lw = learnedCount();
+  const mocksDone = MOCKS.filter(m => S.mocks[m.id] && S.mocks[m.id].best != null);
+  const wrongN = Object.keys(S.wrong).length;
+  const minsLeft = LESSONS.filter(l => !(S.lessons[l.id] && S.lessons[l.id].done)).reduce((a, l) => a + (l.mins || 10), 0);
+  const d = S.day[today()] || {};
+  app.innerHTML = `
+  <h1>สวัสดี! วันนี้ลุยกันเลย 💪</h1>
+  <p class="sub">เรียนทีละขั้น · ท่องศัพท์ที่ออกบ่อยก่อน · ลองทำข้อสอบจำลองจับเวลา</p>
+  <div class="card t-pink">
+    <div class="row between"><b>${next ? 'บทเรียนถัดไป' : 'เรียนครบทุกบทแล้ว 🎉'}</b><span class="pill">${done}/${LESSONS.length} บท</span></div>
+    ${next ? `<p style="margin:6px 0 10px;font-size:19px">${esc(next.title)}</p>` : '<p>ไปทำข้อสอบจำลองหรือทวนข้อผิดต่อได้เลย</p>'}
+    <div class="bar"><i style="width:${pct(done, LESSONS.length)}%"></i></div>
+    <div class="row between mt"><small class="muted">${minsLeft ? 'เหลือประมาณ ' + minsLeft + ' นาที' : ''}</small>
+    ${next ? `<a class="btn" href="#/lesson/${next.id}">เรียนต่อ →</a>` : `<a class="btn" href="#/mock">ทำข้อสอบจำลอง →</a>`}</div>
+  </div>
+  <div class="grid g3 mt">
+    <div class="card stat"><small class="muted">ศัพท์ที่จำได้แล้ว</small><span class="n">${lw}</span><div class="bar"><i style="width:${pct(lw, Math.min(VOCAB.length, 600))}%"></i></div><small class="muted">เป้าแรก: 600 คำแรก</small></div>
+    <div class="card stat"><small class="muted">ข้อสอบจำลอง</small><span class="n">${mocksDone.length}/${MOCKS.length}</span><small class="muted">${mocksDone.length ? 'ล่าสุด ' + mocksDone.map(m => S.mocks[m.id].last).slice(-1)[0] + ' คะแนน' : 'ยังไม่ได้ทำ'}</small></div>
+    <div class="card stat"><small class="muted">วันนี้</small><span class="n">${(d.wordOk || 0) + (d.qOk || 0)}</span><small class="muted">ข้อ/คำที่ตอบถูกวันนี้</small></div>
+  </div>
+  <h2>ไปที่</h2>
+  <div class="grid g2">
+    <a class="tile t-sky" href="#/learn"><span class="em">📘</span><b>บทเรียนทีละขั้น</b><small>Structure · Vocabulary · Reading พร้อมแบบทดสอบท้ายบท</small></a>
+    <a class="tile t-mint" href="#/vocab"><span class="em">🃏</span><b>เกมคำศัพท์</b><small>${VOCAB.length.toLocaleString()} คำ เรียงจากคำที่น่าจะออกมากที่สุด</small></a>
+    <a class="tile t-sun" href="#/mock"><span class="em">📝</span><b>ข้อสอบจำลอง ${MOCKS.length} ชุด</b><small>100 ข้อ 3 ชั่วโมง เหมือนสนามจริง มีเฉลยละเอียด</small></a>
+    <a class="tile t-lav" href="#/review"><span class="em">🔁</span><b>ทวนข้อที่ผิด</b><small>${wrongN ? wrongN + ' ข้อรอทวนอยู่' : 'ยังไม่มีข้อผิด'}</small></a>
+  </div>
+  <h2>ตั้งค่า</h2>
+  <div class="card">
+    <div class="row between"><span>ความเร็วเสียงอ่าน</span>
+      <select id="rate"><option value="0.7">ช้า</option><option value="0.9">ปกติ</option><option value="1.05">เร็ว</option></select>
+      <button class="btn small ghost" data-say="Welcome to the TU-GET practice site">🔊 ทดสอบเสียง</button></div>
+    <div class="row between mt"><small class="muted">ความคืบหน้าบันทึกในเบราว์เซอร์เครื่องนี้</small><button class="btn small ghost" id="reset">ล้างความคืบหน้า</button></div>
+  </div>`;
+  const rs = $('#rate'); rs.value = String(S.rate); if (!rs.value) rs.value = '0.9';
+  rs.onchange = () => { S.rate = +rs.value; save(); };
+  $('#reset').onclick = () => { if (confirm('ล้างความคืบหน้าทั้งหมด? ย้อนกลับไม่ได้')) { try { localStorage.removeItem(KEY); } catch (e) {} load(); route(); } };
+}
+
+/* ---------- lessons ---------- */
+function learn() {
+  const units = [];
+  LESSONS.forEach(l => { let u = units.find(x => x.name === l.unit); if (!u) units.push(u = { name: l.unit, ls: [] }); u.ls.push(l); });
+  const icons = { 'เริ่มต้น': '🌱', Structure: '🧩', Vocabulary: '🔤', Reading: '📖', 'วันสอบ': '🎒' };
+  app.innerHTML = `<h1>บทเรียน</h1><p class="sub">เรียงตามลำดับที่ควรเรียน: เรื่องที่ออกบ่อยและได้คะแนนง่ายมาก่อน</p>` +
+    (LESSONS.length ? '' : '<div class="card">กำลังเตรียมบทเรียน…</div>') +
+    units.map(u => `<div class="unit"><h2>${icons[u.name] || '⭐'} ${esc(u.name)}</h2>` + u.ls.map(l => {
+      const st = S.lessons[l.id] || {};
+      return `<a class="lrow ${st.done ? 'done' : ''}" href="#/lesson/${l.id}"><span class="chk">${st.done ? '✓' : (LESSONS.indexOf(l) + 1)}</span><span class="t">${esc(l.title)}<br><small>${l.mins || 10} นาที · ${l.quiz ? l.quiz.length : 0} ข้อท้ายบท${st.best != null ? ' · ทำได้ ' + st.best + '/' + l.quiz.length : ''}</small></span><span>›</span></a>`;
+    }).join('') + '</div>').join('');
+}
+
+function lesson(id, mode) {
+  const l = LESSONS.find(x => x.id === id);
+  if (!l) { location.hash = '#/learn'; return; }
+  const st = S.lessons[id] = S.lessons[id] || {};
+  let i = mode === 'quiz' ? l.steps.length : Math.min(st.step || 0, l.steps.length);
+  const idx = LESSONS.indexOf(l);
+  function draw() {
+    if (i >= l.steps.length) return quiz();
+    st.step = i; save();
+    const s = l.steps[i];
+    app.innerHTML = `<div class="row between"><a href="#/learn" class="muted">‹ บทเรียน</a><small class="muted">บทที่ ${idx + 1} · ${esc(l.unit)}</small></div>
+      <h1>${esc(l.title)}</h1>
+      <div class="dots">${l.steps.map((_, k) => `<i class="${k <= i ? 'on' : ''}"></i>`).join('')}<i></i></div>
+      <div class="card lesson"><h2 style="margin-top:0">${i + 1}. ${esc(s.h)}</h2>${s.html}</div>
+      <div class="row between mt"><button class="btn ghost" id="prev" ${i ? '' : 'disabled'}>‹ ย้อน</button>
+      <button class="btn" id="next">${i === l.steps.length - 1 ? 'ไปทำแบบทดสอบ ✏️' : 'ต่อไป ›'}</button></div>`;
+    $('#prev').onclick = () => { i--; draw(); window.scrollTo(0, 0); };
+    $('#next').onclick = () => { i++; draw(); window.scrollTo(0, 0); };
+  }
+  function quiz() {
+    const qs = l.quiz || [];
+    let k = 0, score = 0, picked = null;
+    function dq() {
+      if (k >= qs.length) return fin();
+      const q = qs[k];
+      app.innerHTML = `<div class="row between"><a href="#/lesson/${id}" class="muted" id="back">‹ กลับไปอ่านบทเรียน</a><span class="pill">ข้อ ${k + 1}/${qs.length}</span></div>
+        <h1>แบบทดสอบท้ายบท</h1><div class="bar"><i style="width:${pct(k, qs.length)}%"></i></div>
+        <div class="card mt" id="qb">${qHTML(q, { picked, reveal: picked != null })}</div>
+        <div class="row mt" style="justify-content:flex-end">${picked != null ? `<button class="btn" id="nx">${k === qs.length - 1 ? 'ดูผล' : 'ข้อต่อไป ›'}</button>` : ''}</div>`;
+      $('#back').onclick = e => { e.preventDefault(); st.step = 0; save(); i = 0; draw(); };
+      $$('#qb [data-opt]').forEach(b => b.onclick = () => {
+        if (picked != null) return;
+        picked = +b.dataset.opt; const ok = picked === q.ans; if (ok) score++;
+        bump(ok ? 'qOk' : 'qBad'); markWrong(`L:${id}:${k}`, !ok); dq();
+      });
+      const nx = $('#nx'); if (nx) nx.onclick = () => { k++; picked = null; dq(); window.scrollTo(0, 0); };
+    }
+    function fin() {
+      st.done = true; st.step = 0; st.best = Math.max(st.best || 0, score); save();
+      const nxt = LESSONS[idx + 1];
+      const p = pct(score, qs.length);
+      app.innerHTML = `<div class="card center mt"><div class="burst">${p >= 80 ? '🎉' : p >= 50 ? '👍' : '🌱'}</div>
+        <div class="score-big">${score}/${qs.length}</div>
+        <p>${p >= 80 ? 'สุดยอด! เข้าใจบทนี้แล้ว' : p >= 50 ? 'ดีเลย ข้อที่ผิดจะไปรออยู่ในหน้า "ทวนข้อผิด"' : 'ไม่เป็นไร อ่านทวนอีกรอบแล้วลองใหม่นะ'}</p>
+        <div class="row" style="justify-content:center">
+        <a class="btn ghost" href="#/lesson/${id}/quiz" id="again">ทำใหม่</a>
+        ${nxt ? `<a class="btn" href="#/lesson/${nxt.id}">บทถัดไป ›</a>` : `<a class="btn" href="#/mock">ไปทำข้อสอบจำลอง ›</a>`}</div></div>`;
+      $('#again').onclick = e => { e.preventDefault(); k = 0; score = 0; picked = null; dq(); };
+    }
+    dq();
+  }
+  draw();
+}
+
+/* ---------- vocab hub ---------- */
+const GAMES = [
+  { id: 'flash', em: '🃏', name: 'แฟลชการ์ด', d: 'พลิกดูความหมาย ฟังเสียง แล้วบอกว่าจำได้ไหม' },
+  { id: 'mean', em: '🤔', name: 'ทายความหมาย', d: 'เห็นคำอังกฤษ เลือกความหมายไทย' },
+  { id: 'rev', em: '🔄', name: 'ไทย → อังกฤษ', d: 'เห็นความหมายไทย เลือกคำอังกฤษ' },
+  { id: 'listen', em: '👂', name: 'ฟังแล้วเลือก', d: 'ฟังเสียงแล้วเลือกคำที่ได้ยิน + ความหมาย' },
+  { id: 'match', em: '🧩', name: 'จับคู่', d: 'จับคู่คำกับความหมายให้ไวที่สุด' },
+  { id: 'speed', em: '⚡', name: 'Speed 60 วิ', d: 'ความหมายนี้ถูกไหม? ตอบให้ได้มากที่สุดใน 60 วินาที' },
+];
+function vocab(sel) {
+  const ns = nextSet();
+  let deck = sel || String(ns);
+  const weakN = VOCAB.filter(w => S.words[w.id] && S.words[w.id].l < 2).length;
+  function draw() {
+    const opts = [];
+    for (let i = 0; i < setsCount(); i++) {
+      const ws = setWords(i); const m = ws.filter(w => wlv(w.id) >= 2).length;
+      opts.push(`<option value="${i}" ${deck === String(i) ? 'selected' : ''}>ชุด ${i + 1} (คำที่ ${i * SET + 1}-${i * SET + ws.length})${m === ws.length ? ' ✓' : m ? ` · จำได้ ${m}/${ws.length}` : ''}</option>`);
+    }
+    const ws = deckFrom(deck);
+    app.innerHTML = `<h1>เกมคำศัพท์</h1><p class="sub">เรียงจากคำที่น่าจะออกสอบมากที่สุด ทำทีละชุด ชุดละ ${SET} คำ ตอบถูก 2 ครั้งติดกันถือว่าจำได้</p>
+      <div class="card"><div class="row"><b>เลือกชุดคำ</b></div>
+      <select id="deck" class="mt" style="width:100%">
+        <optgroup label="แนะนำ"><option value="mix" ${deck === 'mix' ? 'selected' : ''}>🎲 สุ่มทวนจากชุดที่เรียนมาแล้ว</option>
+        <option value="p1" ${deck === 'p1' ? 'selected' : ''}>⭐ สุ่มคำสำคัญมาก (priority 1)</option>
+        ${weakN ? `<option value="weak" ${deck === 'weak' ? 'selected' : ''}>😵 คำที่ยังจำไม่แม่น (${weakN})</option>` : ''}</optgroup>
+        <optgroup label="เรียงตามโอกาสออกสอบ">${opts.join('')}</optgroup></select>
+      <div class="row mt" style="gap:6px">${ws.slice(0, 12).map(w => `<span class="pill">${esc(w.w)}</span>`).join('')}${ws.length > 12 ? `<span class="pill">+${ws.length - 12}</span>` : ''}</div></div>
+      <h2>เลือกเกม</h2>
+      <div class="grid g2">${GAMES.map(g => `<a class="tile" href="#/game/${g.id}/${deck}"><span class="em">${g.em}</span><b>${g.name}</b><small>${g.d}</small></a>`).join('')}</div>
+      <div class="row between mt"><span class="muted">จำได้แล้ว ${learnedCount()} จาก ${VOCAB.length.toLocaleString()} คำ</span><a class="btn ghost small" href="#/words">📚 ดูรายการคำทั้งหมด</a></div>`;
+    $('#deck').onchange = e => { deck = e.target.value; draw(); };
+  }
+  draw();
+}
+
+function words() {
+  let qy = '', lim = 100;
+  app.innerHTML = `<div class="row between"><a href="#/vocab" class="muted">‹ เกมคำศัพท์</a></div><h1>คำศัพท์ทั้งหมด</h1>
+    <p class="sub">เรียงจากคำที่น่าจะออกสอบมากที่สุด · แตะ 🔊 เพื่อฟังเสียง</p>
+    <input type="search" id="qy" placeholder="ค้นหาคำอังกฤษหรือความหมายไทย…"><div class="wlist mt" id="wl"></div>`;
+  function draw() {
+    const q = qy.toLowerCase();
+    const list = q ? VOCAB.filter(w => w.w.toLowerCase().includes(q) || w.th.includes(qy)) : VOCAB;
+    $('#wl').innerHTML = list.slice(0, lim).map(w => `<div class="wr"><button class="spk" data-say="${esc(w.w)}" aria-label="ฟังเสียง">🔊</button>
+      <div style="flex:1"><span class="ww">${esc(w.w)}</span> <span class="pos">${esc(w.pos)}</span> ${w.p === 1 ? '<span class="pill" style="font-size:11px">⭐ สำคัญ</span>' : ''}<br>${esc(w.th)}${w.ex ? `<br><small class="muted say" style="font-family:Nunito">${esc(w.ex)}</small>` : ''}</div>
+      <span class="lvl">${[1, 2, 3].map(n => `<i class="${wlv(w.id) >= n ? 'on' : ''}"></i>`).join('')}</span></div>`).join('') +
+      (list.length > lim ? `<div class="center mt"><button class="btn ghost" id="more">แสดงเพิ่ม (${list.length - lim})</button></div>` : '');
+    const m = $('#more'); if (m) m.onclick = () => { lim += 200; draw(); };
+  }
+  $('#qy').oninput = e => { qy = e.target.value.trim(); lim = 100; draw(); };
+  draw();
+}
+
+/* ---------- games ---------- */
+function game(gid, deck) {
+  const G = GAMES.find(g => g.id === gid) || GAMES[0];
+  let ws = deckFrom(deck || '0');
+  if (!ws.length) { app.innerHTML = `<div class="card">ยังไม่มีคำในชุดนี้ <a href="#/vocab">กลับ</a></div>`; return; }
+  const head = extra => `<div class="row between"><a href="#/vocab/${deck}" class="muted">‹ เลือกเกม</a><span class="pill">${G.em} ${G.name}</span></div>${extra || ''}`;
+  const doneScreen = (score, total, again) => {
+    app.innerHTML = head() + `<div class="card center mt"><div class="burst">${score >= total * .8 ? '🌟' : '💪'}</div><div class="score-big">${score}/${total}</div>
+      <p>${score >= total * .8 ? 'เยี่ยมมาก!' : 'ลองอีกรอบ คำที่ผิดจะวนกลับมาให้ทวน'}</p>
+      <div class="row" style="justify-content:center"><button class="btn ghost" id="ag">เล่นอีกรอบ</button><a class="btn" href="#/vocab">เกม/ชุดอื่น</a></div></div>`;
+    $('#ag').onclick = again;
+  };
+
+  if (gid === 'flash') {
+    let q = shuffle(ws), k = 0, known = 0, total = q.length;
+    const draw = () => {
+      if (!q.length) return doneScreen(known, total, () => game(gid, deck));
+      const w = q[0];
+      app.innerHTML = head(`<p class="sub mt">เหลือ ${q.length} ใบ · แตะการ์ดเพื่อพลิก</p>`) + `
+        <div class="flash" id="fc"><div class="in">
+          <div class="f"><div class="w">${esc(w.w)}</div><div class="muted">${esc(w.pos)}</div><button class="spk mt" data-say="${esc(w.w)}">🔊</button></div>
+          <div class="b"><div class="w" style="font-size:24px">${esc(w.w)}</div><div class="th">${esc(w.th)}</div>${w.ex ? `<div class="exs say">${esc(w.ex)}</div>` : ''}</div>
+        </div></div>
+        <div class="row" style="justify-content:center"><button class="btn ghost" id="no">😵 ยังจำไม่ได้</button><button class="btn" id="yes">😎 จำได้</button></div>`;
+      $('#fc').onclick = e => { if (!e.target.closest('[data-say],.say')) $('#fc').classList.toggle('flip'); };
+      speak(w.w);
+      $('#yes').onclick = () => { setW(w.id, true); known++; q.shift(); draw(); };
+      $('#no').onclick = () => { setW(w.id, false); q.push(q.shift()); if (q.length > 1) { const x = q.pop(); q.splice(Math.min(3, q.length), 0, x); } draw(); };
+    };
+    return draw();
+  }
+
+  if (gid === 'mean' || gid === 'rev' || gid === 'listen') {
+    let q = shuffle(ws).slice(0, 20), k = 0, score = 0, retry = [];
+    const draw = () => {
+      if (k >= q.length) { if (retry.length) { q = q.concat(retry); retry = []; } else return doneScreen(score, q.length, () => game(gid, deck)); }
+      if (k >= q.length) return doneScreen(score, q.length, () => game(gid, deck));
+      const w = q[k];
+      const ds = distract(w, gid === 'mean' ? 'th' : 'w');
+      const all = shuffle([w, ...ds]);
+      const ans = all.indexOf(w);
+      let prompt;
+      if (gid === 'mean') prompt = `<div class="big">${esc(w.w)} <button class="spk" data-say="${esc(w.w)}">🔊</button></div><div class="center muted">${esc(w.pos)}</div>`;
+      else if (gid === 'rev') prompt = `<div class="big" style="font-family:Mali;font-size:24px">${esc(w.th)}</div><div class="center muted">${esc(w.pos)}</div>`;
+      else prompt = `<div class="center"><button class="btn" id="play" style="font-size:22px">🔊 ฟังอีกครั้ง</button><br><button class="btn ghost small mt" id="slow">🐢 ฟังช้า ๆ</button></div>`;
+      const lab = o => gid === 'mean' ? esc(shortTh(o.th)) : `<span style="font-family:Nunito;font-weight:700">${esc(o.w)}</span>`;
+      app.innerHTML = head(`<div class="bar mt"><i style="width:${pct(k, q.length)}%"></i></div>`) + `<div class="card mt">${prompt}
+        <div class="opts">${all.map((o, i) => `<button class="opt" data-opt="${i}"><span class="k">${L[i]}</span><span>${lab(o)}</span></button>`).join('')}</div><div id="fb"></div></div>`;
+      if (gid === 'listen') { speak(w.w); $('#play').onclick = () => speak(w.w); $('#slow').onclick = () => speak(w.w, 0.55); }
+      $$('[data-opt]').forEach(b => b.onclick = () => {
+        const p = +b.dataset.opt, ok = p === ans;
+        $$('[data-opt]').forEach((x, i) => { x.disabled = true; if (i === ans) x.classList.add('right'); else if (i === p) x.classList.add('wrong'); });
+        if (ok) score++; else retry.push(w);
+        setW(w.id, ok);
+        if (gid !== 'mean') speak(w.w);
+        $('#fb').innerHTML = `<div class="exp"><b style="font-family:Nunito">${esc(w.w)}</b> (${esc(w.pos)}) = ${esc(w.th)}${w.ex ? `<br><span class="say" style="font-family:Nunito">${esc(w.ex)}</span>` : ''}</div><div class="row mt" style="justify-content:flex-end"><button class="btn" id="nx">ต่อไป ›</button></div>`;
+        $('#nx').onclick = () => { k++; draw(); };
+        if (ok) setTimeout(() => { if ($('#nx')) $('#nx').focus(); }, 0);
+      });
+    };
+    return draw();
+  }
+
+  if (gid === 'match') {
+    let round = 0, t0 = Date.now(), miss = 0;
+    const rounds = Math.ceil(Math.min(ws.length, 18) / 6);
+    const pool = shuffle(ws).slice(0, 18);
+    const draw = () => {
+      if (round >= rounds) {
+        const sec = Math.round((Date.now() - t0) / 1000);
+        doneScreen(Math.max(0, pool.length - miss), pool.length, () => game(gid, deck));
+        app.querySelector('.card p').insertAdjacentHTML('beforeend', `<br>ใช้เวลา ${sec} วินาที · พลาด ${miss} ครั้ง`);
+        return;
+      }
+      const set = pool.slice(round * 6, round * 6 + 6);
+      const left = shuffle(set), right = shuffle(set);
+      app.innerHTML = head(`<p class="sub mt">รอบ ${round + 1}/${rounds} · แตะคำ แล้วแตะความหมายที่คู่กัน</p>`) + `<div class="match">
+        <div class="deck">${left.map(w => `<button class="mt-item en" data-id="${w.id}" data-side="L">${esc(w.w)}</button>`).join('')}</div>
+        <div class="deck">${right.map(w => `<button class="mt-item" data-id="${w.id}" data-side="R">${esc(shortTh(w.th))}</button>`).join('')}</div></div>`;
+      let sel = null, left2 = set.length;
+      $$('.mt-item').forEach(b => b.onclick = () => {
+        if (b.classList.contains('gone')) return;
+        if (!sel || sel.dataset.side === b.dataset.side) { if (sel) sel.classList.remove('sel'); sel = b; b.classList.add('sel'); if (b.dataset.side === 'L') speak(b.textContent); return; }
+        if (sel.dataset.id === b.dataset.id) {
+          sel.classList.add('gone'); b.classList.add('gone'); setW(+b.dataset.id, true); sel = null;
+          if (--left2 === 0) { round++; setTimeout(draw, 300); }
+        } else {
+          miss++; const s = sel; [s, b].forEach(x => { x.classList.add('bad'); setTimeout(() => x.classList.remove('bad', 'sel'), 350); });
+          const w = VOCAB[+(s.dataset.side === 'L' ? s : b).dataset.id]; if (w) setW(w.id, false); sel = null;
+        }
+      });
+    };
+    return draw();
+  }
+
+  if (gid === 'speed') {
+    let score = 0, wrong = 0, end = 0, timer;
+    const big = shuffle(VOCAB.slice(0, Math.max(ws[ws.length - 1].id + 1, 60)));
+    const start = () => {
+      end = Date.now() + 60000; score = 0; wrong = 0;
+      timer = setInterval(() => { const s = Math.max(0, Math.ceil((end - Date.now()) / 1000)); const el = $('#tm'); if (el) el.textContent = s + ' วิ'; if (s <= 0) stop(); }, 250);
+      next();
+    };
+    const stop = () => { clearInterval(timer); doneScreen(score, score + wrong, () => game(gid, deck)); };
+    cleanup = () => clearInterval(timer);
+    const next = () => {
+      const w = ws[Math.floor(Math.random() * ws.length)];
+      const truth = Math.random() < 0.5;
+      const shown = truth ? w : (distract(w, 'th', 1)[0] || big[0]);
+      app.innerHTML = head(`<div class="row between mt"><span class="timer" id="tm">60 วิ</span><span class="pill ok">ถูก ${score}</span></div>`) + `<div class="card mt center">
+        <div class="big">${esc(w.w)}</div><p style="font-size:21px">= ${esc(shortTh(shown.th))} ?</p>
+        <div class="row" style="justify-content:center"><button class="btn ghost" id="f" style="font-size:22px;min-width:110px">✗ ผิด</button><button class="btn" id="t" style="font-size:22px;min-width:110px">✓ ถูก</button></div></div>`;
+      const s = Math.max(0, Math.ceil((end - Date.now()) / 1000)); $('#tm').textContent = s + ' วิ';
+      const ans = v => { const ok = v === truth; if (ok) score++; else { wrong++; toast(`${w.w} = ${shortTh(w.th)}`); setW(w.id, false); } next(); };
+      $('#t').onclick = () => ans(true); $('#f').onclick = () => ans(false);
+    };
+    app.innerHTML = head() + `<div class="card center mt"><div class="burst">⚡</div><p>มีคำศัพท์กับความหมายขึ้นมา ตอบว่า <b>ถูก</b> หรือ <b>ผิด</b> ให้ได้มากที่สุดใน 60 วินาที</p><button class="btn" id="go">เริ่ม!</button></div>`;
+    $('#go').onclick = start;
+  }
+}
+
+/* ---------- mock tests ---------- */
+const flatCache = {};
+function flatMock(mid) {
+  if (flatCache[mid]) return flatCache[mid];
+  const m = MOCKS.find(x => x.id === mid); if (!m) return null;
+  const items = [];
+  m.sections.forEach((sec, si) => sec.groups.forEach((g, gi) => (g.items || []).forEach((q, qi) => {
+    const qq = Object.assign({}, q);
+    if (g.type === 'error') qq.type = 'error';
+    if (g.type === 'cloze' && !qq.q) qq.q = `ช่องว่าง (${items.length + 1}) ในบทความ: เลือกคำที่เหมาะสมที่สุด`;
+    items.push({ q: qq, sec: sec.name, si, g, gi, qi, start: items.length - qi });
+  })));
+  return (flatCache[mid] = { mock: m, items });
+}
+function mockState(mid) { return S.mocks[mid] = S.mocks[mid] || {}; }
+function mock() {
+  app.innerHTML = `<h1>ข้อสอบจำลอง</h1><p class="sub">ทำเหมือนสอบจริง: 100 ข้อ · 3 ชั่วโมง · ตอบให้ครบทุกข้อ ไม่ต้องเว้นว่าง</p>
+    <div class="card t-sun"><b>แบ่งเวลาแนะนำ</b><div class="tagrow"><span>🧩 Structure 25 ข้อ</span><span>~30 นาที</span></div><div class="tagrow"><span>🔤 Vocabulary 25 ข้อ</span><span>~25 นาที</span></div><div class="tagrow"><span>📖 Reading 50 ข้อ</span><span>~110 นาที</span></div><div class="tagrow" style="border:0"><span>✏️ ไล่ฝนให้ครบทุกข้อ</span><span>10 นาทีสุดท้าย</span></div></div>
+    <div class="grid g2 mt">${MOCKS.length ? MOCKS.map((m, i) => {
+      const st = S.mocks[m.id] || {}; const fm = flatMock(m.id); const n = fm.items.length;
+      const inprog = st.answers && !st.submitted && Object.keys(st.answers).length;
+      return `<div class="card"><div class="row between"><b style="font-size:19px">📝 ${esc(m.title)}</b>${st.best != null ? `<span class="pill ok">สูงสุด ${st.best}</span>` : ''}</div>
+        <p class="muted" style="margin:6px 0">${n} ข้อ${i === MOCKS.length - 1 ? ' · ยากใกล้เคียงวันสอบจริง' : ''}${inprog ? ` · ทำค้างไว้ ${Object.keys(st.answers).length} ข้อ` : ''}</p>
+        <div class="row">${st.submitted ? `<a class="btn ghost small" href="#/result/${m.id}">ดูผล/เฉลย</a><button class="btn small" data-reset="${m.id}">ทำใหม่</button>` : `<a class="btn small" href="#/take/${m.id}">${inprog ? 'ทำต่อ' : 'เริ่มทำ'} →</a>`}</div></div>`;
+    }).join('') : '<div class="card">กำลังเตรียมข้อสอบ…</div>'}</div>`;
+  $$('[data-reset]').forEach(b => b.onclick = () => { const id = b.dataset.reset; const st = mockState(id); S.mocks[id] = { best: st.best, last: st.last, hist: st.hist }; save(); location.hash = '#/take/' + id; });
+}
+
+function passageHTML(g, cur, start) {
+  const paras = String(g.passage || '').split(/\n\s*\n|\n/).filter(Boolean);
+  return `<div class="passage">${g.title ? `<h3 style="margin-top:0">${esc(g.title)}</h3>` : ''}${paras.map(p => '<p>' + esc(p).replace(/\[(\d+)\]/g, (m, n) => {
+    const gl = start + (+n) - 1; return `<span class="blank${gl === cur ? ' cur' : ''}">(${gl + 1})</span>`;
+  }) + '</p>').join('')}</div>`;
+}
+
+function take(mid, qn) {
+  const fm = flatMock(mid); if (!fm) { location.hash = '#/mock'; return; }
+  const st = mockState(mid);
+  if (st.submitted) { location.hash = '#/result/' + mid; return; }
+  st.answers = st.answers || {}; st.flags = st.flags || {}; st.el = st.el || 0; save();
+  let cur = qn != null ? +qn : (st.cur || 0);
+  app.classList.add('wide');
+  const total = fm.items.length, LIMIT = 180 * 60;
+  const tick = setInterval(() => { st.el++; if (st.el % 10 === 0) save(); const t = $('#tmr'); if (t) t.textContent = fmtTime(LIMIT - st.el); }, 1000);
+  cleanup = () => { clearInterval(tick); save(); };
+  function fmtTime(s) { const neg = s < 0; s = Math.abs(s); return (neg ? '-' : '') + Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }
+  function sheet() {
+    let html = '', last = '';
+    fm.items.forEach((it, i) => {
+      if (it.sec !== last) { html += (last ? '</div>' : '') + `<div class="secttl">${esc(it.sec)}</div><div class="sheet">`; last = it.sec; }
+      html += `<button data-go="${i}" class="${st.answers[i] != null ? 'ans' : ''}${i === cur ? ' cur' : ''}${st.flags[i] ? ' flag' : ''}">${i + 1}</button>`;
+    });
+    return html + '</div>';
+  }
+  function draw() {
+    st.cur = cur; save();
+    const it = fm.items[cur]; const g = it.g;
+    const hasP = g.type === 'reading' || g.type === 'cloze';
+    const answered = Object.keys(st.answers).length;
+    app.innerHTML = `<div class="mockbar"><a href="#/mock" class="muted">‹ ออก (บันทึกไว้)</a><b>${esc(fm.mock.title)}</b><span class="timer">⏱ <span id="tmr">${fmtTime(LIMIT - st.el)}</span></span></div>
+      <div class="row between"><span class="pill">${esc(it.sec)}${g.type === 'error' ? ' · หาส่วนที่ผิด' : g.type === 'synonym' ? ' · คำเหมือน' : g.type === 'cloze' ? ' · เติมคำในบทความ' : g.type === 'complete' ? ' · เติมประโยค' : ''}</span><small class="muted">ตอบแล้ว ${answered}/${total}</small></div>
+      ${g.instr && it.qi === 0 ? `<p class="muted" style="font-size:15px;margin:6px 0">${esc(g.instr)}</p>` : ''}
+      <div class="split ${hasP ? 'two' : ''} mt">${hasP ? passageHTML(g, cur, it.start) : ''}
+        <div><div class="card" id="qb">${qHTML(it.q, { picked: st.answers[cur], num: cur + 1 })}</div>
+        <div class="row between mt"><button class="btn ghost" id="pv" ${cur ? '' : 'disabled'}>‹</button>
+          <button class="btn ghost small" id="fl">${st.flags[cur] ? '🚩 ทำเครื่องหมายแล้ว' : '🏳️ กลับมาดูทีหลัง'}</button>
+          ${cur < total - 1 ? `<button class="btn" id="nx">ถัดไป ›</button>` : `<button class="btn" id="sb">ส่งข้อสอบ</button>`}</div>
+        <details class="sheetbox" ${innerWidth > 900 ? 'open' : ''}><summary>กระดาษคำตอบ (กดเลขข้อเพื่อไปยังข้อนั้น)</summary>${sheet()}
+          <div class="row mt"><button class="btn small" id="sb2">ส่งข้อสอบ</button></div></details></div></div>`;
+    const bl = $('.passage .blank.cur'); if (bl) bl.scrollIntoView({ block: 'center' });
+    function rebind() { $$('#qb [data-opt]').forEach(b => b.onclick = () => { st.answers[cur] = +b.dataset.opt; save(); $('#qb').innerHTML = qHTML(it.q, { picked: st.answers[cur], num: cur + 1 }); rebind(); const s = $(`[data-go="${cur}"]`); if (s) s.classList.add('ans'); }); }
+    rebind();
+    $('#pv').onclick = () => { cur--; draw(); };
+    const nx = $('#nx'); if (nx) nx.onclick = () => { cur++; draw(); };
+    $('#fl').onclick = () => { st.flags[cur] = !st.flags[cur]; save(); draw(); };
+    $$('[data-go]').forEach(b => b.onclick = () => { cur = +b.dataset.go; draw(); });
+    [$('#sb'), $('#sb2')].forEach(b => b && (b.onclick = submit));
+  }
+  function submit() {
+    const blank = total - Object.keys(st.answers).length;
+    if (!confirm(blank ? `ยังไม่ได้ตอบ ${blank} ข้อ (ในสนามจริงให้เดาให้ครบนะ) ส่งเลยไหม?` : 'ส่งข้อสอบและดูคะแนน?')) return;
+    let ok = 0; fm.items.forEach((it, i) => { const r = st.answers[i] === it.q.ans; if (r) ok++; markWrong(`M:${mid}:${i}`, !r); });
+    st.submitted = true; st.last = ok * 10; st.best = Math.max(st.best || 0, ok * 10); st.hist = (st.hist || []).concat([{ d: today(), s: ok * 10 }]); save();
+    location.hash = '#/result/' + mid;
+  }
+  draw();
+}
+
+const TAGTH = { 'sv-agreement': 'ประธาน-กริยาสอดคล้อง', 'verb-form': 'รูปกริยา', tense: 'Tense', passive: 'Passive', parallel: 'Parallel', 'sentence-structure': 'โครงสร้างประโยค', connector: 'คำเชื่อม', relative: 'Relative clause', 'gerund-infinitive': 'V-ing / to V', participle: 'Participle', 'word-form': 'ชนิดคำ (word form)', article: 'Article', preposition: 'Preposition', comparison: 'การเปรียบเทียบ', conditional: 'If-clause', subjunctive: 'Subjunctive', inversion: 'Inversion', pronoun: 'Pronoun', usage: 'คำที่ใช้สับสน', synonym: 'คำเหมือน' };
+function result(mid, mode) {
+  const fm = flatMock(mid); const st = S.mocks[mid];
+  if (!fm || !st || !st.submitted) { location.hash = '#/mock'; return; }
+  if (mode === 'review') return reviewMock(mid, fm, st);
+  const secs = {}; const tags = {};
+  fm.items.forEach((it, i) => {
+    const s = secs[it.sec] = secs[it.sec] || { ok: 0, n: 0 }; s.n++; const ok = st.answers[i] === it.q.ans; if (ok) s.ok++;
+    if (it.q.tag && it.si === 0 || it.q.tag === 'synonym') { const t = tags[it.q.tag] = tags[it.q.tag] || { ok: 0, n: 0 }; t.n++; if (ok) t.ok++; }
+  });
+  const tot = Object.values(secs).reduce((a, s) => a + s.ok, 0);
+  const weak = Object.entries(tags).filter(([, t]) => t.ok < t.n).sort((a, b) => (a[1].ok / a[1].n) - (b[1].ok / b[1].n)).slice(0, 6);
+  app.innerHTML = `<div class="row between"><a href="#/mock" class="muted">‹ ข้อสอบจำลอง</a></div>
+    <div class="card center mt"><div class="muted">${esc(fm.mock.title)}</div><div class="score-big mt">${tot * 10}</div><div class="muted">จาก ${fm.items.length * 10} คะแนน · ถูก ${tot} ข้อ · ใช้เวลา ${Math.round((st.el || 0) / 60)} นาที</div></div>
+    <div class="grid g3 mt">${Object.entries(secs).map(([k, s]) => `<div class="card stat"><small class="muted">${esc(k)}</small><span class="n">${s.ok * 10}<small class="muted" style="font-size:15px">/${s.n * 10}</small></span><div class="bar"><i style="width:${pct(s.ok, s.n)}%"></i></div></div>`).join('')}</div>
+    ${weak.length ? `<h2>เรื่องที่ควรทวน</h2><div class="card">${weak.map(([k, t]) => `<div class="tagrow"><span>${esc(TAGTH[k] || k)}</span><span>ถูก ${t.ok}/${t.n}</span></div>`).join('')}<p class="muted" style="margin-bottom:0">ข้อที่ผิดทั้งหมดถูกเก็บไว้ในหน้า "ทวนข้อผิด" แล้ว</p></div>` : ''}
+    ${(st.hist || []).length > 1 ? `<p class="muted">ประวัติ: ${st.hist.map(h => h.s).join(' → ')}</p>` : ''}
+    <div class="row mt"><a class="btn" href="#/result/${mid}/review">ดูเฉลยทีละข้อ</a><button class="btn ghost" id="redo">ทำใหม่</button></div>`;
+  $('#redo').onclick = () => { S.mocks[mid] = { best: st.best, last: st.last, hist: st.hist }; save(); location.hash = '#/take/' + mid; };
+}
+function reviewMock(mid, fm, st) {
+  let cur = 0, onlyWrong = true;
+  app.classList.add('wide');
+  const list = () => fm.items.map((_, i) => i).filter(i => !onlyWrong || st.answers[i] !== fm.items[i].q.ans);
+  function draw() {
+    const ids = list(); if (!ids.length) { onlyWrong = false; return draw(); }
+    if (!ids.includes(cur)) cur = ids[0];
+    const it = fm.items[cur]; const g = it.g; const hasP = g.type === 'reading' || g.type === 'cloze';
+    const pos = ids.indexOf(cur);
+    app.innerHTML = `<div class="mockbar"><a href="#/result/${mid}" class="muted">‹ ผลคะแนน</a><b>เฉลย ${esc(fm.mock.title)}</b>
+      <label class="row" style="gap:6px;font-size:15px"><input type="checkbox" id="ow" ${onlyWrong ? 'checked' : ''}> เฉพาะข้อที่ผิด</label></div>
+      <div class="split ${hasP ? 'two' : ''}">${hasP ? passageHTML(g, cur, it.start) : ''}
+      <div><div class="card">${qHTML(it.q, { picked: st.answers[cur], reveal: true, num: cur + 1 })}</div>
+      <div class="row between mt"><button class="btn ghost" id="pv" ${pos ? '' : 'disabled'}>‹</button><small class="muted">${pos + 1}/${ids.length}</small><button class="btn" id="nx" ${pos < ids.length - 1 ? '' : 'disabled'}>›</button></div>
+      <details class="sheetbox"><summary>ไปที่ข้อ…</summary><div class="sheet">${fm.items.map((x, i) => `<button data-go="${i}" class="${st.answers[i] === x.q.ans ? 'right' : 'wrong'}${i === cur ? ' cur' : ''}">${i + 1}</button>`).join('')}</div></details></div></div>`;
+    const bl = $('.passage .blank.cur'); if (bl) bl.scrollIntoView({ block: 'center' });
+    $('#pv').onclick = () => { cur = ids[pos - 1]; draw(); };
+    $('#nx').onclick = () => { cur = ids[pos + 1]; draw(); };
+    $('#ow').onchange = e => { onlyWrong = e.target.checked; draw(); };
+    $$('[data-go]').forEach(b => b.onclick = () => { onlyWrong = false; cur = +b.dataset.go; draw(); });
+  }
+  draw();
+}
+
+/* ---------- review wrong answers ---------- */
+function review() {
+  const keys = Object.keys(S.wrong).sort((a, b) => S.wrong[a] - S.wrong[b]).filter(k => qByKey(k));
+  const weakW = VOCAB.filter(w => S.words[w.id] && S.words[w.id].l < 2);
+  if (!keys.length) {
+    app.innerHTML = `<h1>ทวนข้อผิด</h1><div class="card center"><div class="burst">🌈</div><p>ยังไม่มีข้อที่ผิดค้างอยู่ ทำแบบทดสอบท้ายบทหรือข้อสอบจำลองแล้วข้อที่ผิดจะมารออยู่ตรงนี้</p></div>
+      ${weakW.length ? `<div class="card mt row between"><span>😵 คำศัพท์ที่ยังจำไม่แม่น ${weakW.length} คำ</span><a class="btn small" href="#/game/flash/weak">ทวนเลย</a></div>` : ''}`;
+    return;
+  }
+  let k = 0, picked = null, fixed = 0;
+  function draw() {
+    if (k >= keys.length) {
+      app.innerHTML = `<h1>ทวนข้อผิด</h1><div class="card center"><div class="burst">✨</div><div class="score-big">${fixed}/${keys.length}</div><p>ข้อที่ตอบถูกรอบนี้ถูกลบออกจากรายการแล้ว</p><a class="btn" href="#/review">ทวนรอบใหม่</a></div>`;
+      return;
+    }
+    const r = qByKey(keys[k]); const g = r.ctx && r.ctx.g;
+    const hasP = g && (g.type === 'reading' || g.type === 'cloze');
+    if (hasP) app.classList.add('wide'); else app.classList.remove('wide');
+    app.innerHTML = `<h1>ทวนข้อผิด</h1><div class="row between"><small class="muted">${esc(r.from)}</small><span class="pill">${k + 1}/${keys.length}</span></div>
+      ${weakW.length ? `<p style="margin:4px 0"><a href="#/game/flash/weak" class="muted">😵 มีคำศัพท์ที่ยังจำไม่แม่น ${weakW.length} คำ → ทวนด้วยแฟลชการ์ด</a></p>` : ''}
+      <div class="split ${hasP ? 'two' : ''} mt">${hasP ? passageHTML(g, r.ctx.start + r.ctx.qi, r.ctx.start) : ''}
+      <div><div class="card" id="qb">${qHTML(r.q, { picked, reveal: picked != null })}</div>
+      <div class="row mt" style="justify-content:flex-end">${picked != null ? '<button class="btn" id="nx">ต่อไป ›</button>' : '<button class="btn ghost small" id="sk">ข้าม</button>'}</div></div></div>`;
+    $$('#qb [data-opt]').forEach(b => b.onclick = () => { picked = +b.dataset.opt; const ok = picked === r.q.ans; if (ok) { fixed++; markWrong(keys[k], false); } else S.wrong[keys[k]] = Date.now(); bump(ok ? 'qOk' : 'qBad'); save(); draw(); });
+    const nx = $('#nx'); if (nx) nx.onclick = () => { k++; picked = null; draw(); window.scrollTo(0, 0); };
+    const sk = $('#sk'); if (sk) sk.onclick = () => { k++; draw(); };
+  }
+  draw();
+}
+
+route();
+})();

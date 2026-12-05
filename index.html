@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TU-GET ติวด่วน</title>
+<meta name="description" content="ติว TU-GET แบบเร่งด่วน: บทเรียนทีละขั้น เกมคำศัพท์ และข้อสอบจำลอง">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐣</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Mali:wght@400;600;700&family=Nunito:wght@400;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a href="#/" class="brand"><span class="logo">🐣</span> TU-GET <b>ติวด่วน</b></a>
+  <nav class="nav">
+    <a href="#/" data-nav="home">หน้าแรก</a>
+    <a href="#/learn" data-nav="learn">บทเรียน</a>
+    <a href="#/vocab" data-nav="vocab">คำศัพท์</a>
+    <a href="#/mock" data-nav="mock">ข้อสอบจำลอง</a>
+    <a href="#/review" data-nav="review">ทวนข้อผิด</a>
+  </nav>
+</header>
+<main id="app" class="wrap"></main>
+<nav class="tabbar">
+  <a href="#/" data-nav="home"><span>🏠</span>หน้าแรก</a>
+  <a href="#/learn" data-nav="learn"><span>📘</span>บทเรียน</a>
+  <a href="#/vocab" data-nav="vocab"><span>🃏</span>ศัพท์</a>
+  <a href="#/mock" data-nav="mock"><span>📝</span>ข้อสอบ</a>
+  <a href="#/review" data-nav="review"><span>🔁</span>ทวน</a>
+</nav>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="data/vocab.js"></script>
+<script src="data/lessons.js"></script>
+<script src="data/mock1.js"></script>
+<script src="data/mock2.js"></script>
+<script src="data/mock3.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
